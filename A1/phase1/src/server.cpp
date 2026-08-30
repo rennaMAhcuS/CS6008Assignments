@@ -74,13 +74,13 @@ void Server::start() {
 
 bool Server::handle_new_conn(int conn_sockfd, sockaddr_in client_addr) {
     std::string client_addr_str = get_ip_addr_str(client_addr);
-    std::cout << "Got a client! " << client_addr_str << " ("
-              << ntohs(client_addr.sin_port) << ")" << std::endl;
+    std::cout << "got a client! " << client_addr_str << ":"
+              << ntohs(client_addr.sin_port) << std::endl;
 
     Reader r(conn_sockfd);
     std::string username;
     if (!r.get_string(username, MAX_USERNAME_LEN)) return false;
-    std::cout << "Username " << "'" << username << "'" << std::endl;
+    std::cout << "'" << username << "' entered" << std::endl;
 
     Writer w;
     if (username_to_fd.contains(username)) {
@@ -136,8 +136,8 @@ bool Server::handle_msg_request(ClientConnection& c) {
     if (!r.get_string(dest_username, MAX_USERNAME_LEN)) return false;
     if (!r.get_string(msg, MAX_MSG_LEN)) return false;
 
-    std::cerr << c.username << " -> " << dest_username << std::endl;
-    std::cerr << "'" << msg << "'" << std::endl;
+    std::cout << c.username << " -> " << dest_username << std::endl;
+    std::cout << "'" << msg << "'" << std::endl;
 
     //
     // msg sent to client format:
@@ -187,9 +187,25 @@ bool Server::handle_who_request(ClientConnection& c) {
     return w.send(c.sockfd);
 }
 
-int main() {
-    std::cout << "server started" << std::endl;
+int main(int argc, char* argv[]) {
+    if (argc < 2 || argc > 3 || std::string(argv[1]) == "-h" ||
+        std::string(argv[1]) == "--help") {
+        std::cerr << "Usage: " << argv[0] << " [ip] <port>" << std::endl;
+        std::cerr << "  ip    address to bind to (default: 0.0.0.0)"
+                  << std::endl;
+        std::cerr << "  port  port to listen on" << std::endl;
+        std::exit(argc < 2 || argc > 3);
+    }
 
-    Server server(8080);
+    std::string ip = "0.0.0.0";
+    uint16_t port;
+    if (argc == 2) {
+        port = std::atoi(argv[1]);
+    } else {
+        ip = argv[1];
+        port = std::atoi(argv[2]);
+    }
+
+    Server server(ip, port);
     server.start();
 }

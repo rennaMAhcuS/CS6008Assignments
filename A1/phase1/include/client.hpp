@@ -19,6 +19,7 @@ private:
     sockaddr_in serv_addr;
     std::string username;
     std::string chat_partner;
+    bool manual_quit = false;
     ConnStatus status = ConnStatus::DISCONNECTED;
 
     // in all these a false return means server got disconnected

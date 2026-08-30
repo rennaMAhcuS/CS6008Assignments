@@ -39,15 +39,15 @@ Client::Client(std::string serv_ip_addr, uint16_t serv_port,
     switch (ack) {
         case ConnAck::OK: {
             status = ConnStatus::CONNECTED;
-            std::cerr << "Connected to the server!" << std::endl;
+            std::cout << "Connected to the server!" << std::endl;
         } break;
         case ConnAck::USERNAME_TAKEN: {
             status = ConnStatus::DISCONNECTED;
-            std::cerr << "Username already taken" << std::endl;
+            std::cout << "Username already taken" << std::endl;
         } break;
         default:
             status = ConnStatus::DISCONNECTED;
-            std::cerr << "Unknown server ack: " << static_cast<uint8_t>(ack)
+            std::cout << "Unknown server ack: " << static_cast<uint8_t>(ack)
                       << std::endl;
     }
 }
@@ -75,7 +75,7 @@ void Client::run() {
         if (fds[1].revents & POLLIN)
             if (!handle_response()) status = ConnStatus::DISCONNECTED;
     }
-    std::cerr << "Server Disconnected" << std::endl;
+    if (!manual_quit) std::cerr << "Server Disconnected" << std::endl;
 }
 
 bool Client::handle_stdin() {
@@ -164,6 +164,7 @@ bool Client::send_who() {
 }
 
 void Client::quit() {
+    manual_quit = true;
     status = ConnStatus::DISCONNECTED;
 }
 
