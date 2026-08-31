@@ -15,7 +15,7 @@ bin/server: src/server.cpp src/crypto.cpp src/dh.cpp | bin
 bin/client: src/client.cpp src/crypto.cpp src/dh.cpp | bin
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) 
 
--include src/*.d
+-include bin/*.d
 
 clean:
 	rm -f bin/server bin/client bin/*.d

@@ -3,22 +3,30 @@
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 
-SecureReader::SecureReader(int fd, const Key& key) : Reader(fd), key(key) {
+PWHash hash_password(const std::string& password) {
+    PWHash ret;
+    EVP_Digest(password.data(), password.size(), ret.data(), nullptr,
+               EVP_sha256(), nullptr);
+    return ret;
+}
+
+SecureReader::SecureReader(int fd, const Key& key) : Reader(fd), key(key) {}
+SecureReader::~SecureReader() {}
+
+bool SecureReader::get_chunk() {
     uint32_t len;
-    if (!read_exact(fd, as_writable_bytes(std::span(&len, 1)))) {
-        ok = false;
-        return;
-    }
+    if (!read_exact(fd,
+                    std::span(reinterpret_cast<uint8_t*>(&len), sizeof(len))))
+        return false;
     len = be32toh(len);
+    if (len < NONCE_BYTES + TAG_BYTES || len > MAX_ENVELOPE_BYTES)
+        return false;
 
     std::vector<uint8_t> encrypted;
     encrypted.resize(len);
 
-    if (!read_exact(fd, as_writable_bytes(
-                            std::span(encrypted.data(), encrypted.size())))) {
-        ok = false;
-        return;
-    }
+    if (!read_exact(fd, std::span(encrypted.data(), encrypted.size())))
+        return false;
 
     std::vector<uint8_t> nonce(encrypted.begin(),
                                encrypted.begin() + NONCE_BYTES);
@@ -27,16 +35,12 @@ SecureReader::SecureReader(int fd, const Key& key) : Reader(fd), key(key) {
     encrypted.erase(encrypted.begin(),
                     encrypted.begin() + NONCE_BYTES + TAG_BYTES);
 
-    if (!decrypt(encrypted, nonce, tag)) {
-        ok = false;
-        return;
-    }
-    auto b = std::as_bytes(std::span(encrypted));
+    if (!decrypt(encrypted, nonce, tag)) return false;
+    auto b = std::span(encrypted);
     plaintext.assign(b.begin(), b.end());
+
+    return true;
 }
-
-SecureReader::~SecureReader() {}
-
 
 bool SecureReader::decrypt(std::span<uint8_t> data,
                            std::span<const uint8_t> nonce,
@@ -59,7 +63,7 @@ bool SecureReader::decrypt(std::span<uint8_t> data,
     return ok;
 }
 
-bool SecureReader::fetch(std::span<std::byte> buf) {
+bool SecureReader::fetch(std::span<uint8_t> buf) {
     if (cursor + buf.size() > plaintext.size()) return false;
     std::copy(plaintext.begin() + cursor,
               plaintext.begin() + cursor + buf.size(), buf.data());
@@ -70,7 +74,7 @@ bool SecureReader::fetch(std::span<std::byte> buf) {
 SecureWriter::SecureWriter(const Key& key) : key(key) {}
 SecureWriter::~SecureWriter() {}
 
-bool SecureWriter::encrypt(std::span<std::byte> buf, std::span<uint8_t> nonce,
+bool SecureWriter::encrypt(std::span<uint8_t> buf, std::span<uint8_t> nonce,
                            std::span<uint8_t> tag) {
     EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
     if (!ctx) return false;
@@ -94,6 +98,9 @@ bool SecureWriter::encrypt(std::span<std::byte> buf, std::span<uint8_t> nonce,
 }
 
 bool SecureWriter::send(int fd) {
+    if (buf.size() + NONCE_BYTES + TAG_BYTES > MAX_ENVELOPE_BYTES)
+        return false;
+
     std::vector<uint8_t> nonce(NONCE_BYTES);
     if (!RAND_bytes(nonce.data(), nonce.size())) return false;
 
@@ -103,13 +110,13 @@ bool SecureWriter::send(int fd) {
     std::vector<uint8_t> envelope;
     envelope.insert(envelope.end(), nonce.begin(), nonce.end());
     envelope.insert(envelope.end(), tag.begin(), tag.end());
-    auto ct = std::as_bytes(std::span(buf));
-    envelope.insert(envelope.end(), (uint8_t*)ct.data(),
-                    (uint8_t*)ct.data() + ct.size());
+    envelope.insert(envelope.end(), buf.begin(), buf.end());
 
     uint32_t len = htobe32(envelope.size());
-    if (!write_exact(fd, as_bytes(std::span(&len, 1)))) return false;
-    if (!write_exact(fd, as_bytes(std::span(envelope)))) return false;
+    if (!write_exact(fd,
+                     std::span(reinterpret_cast<uint8_t*>(&len), sizeof(len))))
+        return false;
+    if (!write_exact(fd, std::span(envelope))) return false;
     buf.clear();
     return true;
 }

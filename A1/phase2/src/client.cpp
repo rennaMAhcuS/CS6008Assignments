@@ -11,7 +11,7 @@
 #include "dh.hpp"
 
 Client::Client(std::string serv_ip_addr, uint16_t serv_port,
-               std::string username)
+               std::string username, std::string password, bool is_signup)
     : username(username) {
     sockfd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     must(sockfd != -1, "Creating socket");
@@ -34,33 +34,44 @@ Client::Client(std::string serv_ip_addr, uint16_t serv_port,
         std::exit(1);
     }
 
+    AuthRequestType auth_req =
+        is_signup ? AuthRequestType::SIGNUP : AuthRequestType::LOGIN;
+
     SecureWriter w(shared_key);
+    w.put_u8(static_cast<uint8_t>(auth_req));
     w.put_string(username);
+    w.put_string(password);
     if (!w.send(sockfd)) {
-        std::cerr << "Couldn't send username" << std::endl;
+        std::cerr << "Couldn't send username+password" << std::endl;
         std::exit(1);
     }
 
     SecureReader r(sockfd, shared_key);
+    if (!r.get_chunk()) {
+        std::cerr << "Couldn't establish secure connection" << std::endl;
+        std::exit(1);
+    }
+
     uint8_t raw_ack;
     if (!r.get_u8(raw_ack)) {
         std::cerr << "Couldn't get connection ACK from server" << std::endl;
         std::exit(1);
     }
-    ConnAck ack = static_cast<ConnAck>(raw_ack);
+
+    AuthResponseType ack = static_cast<AuthResponseType>(raw_ack);
 
     switch (ack) {
-        case ConnAck::OK: {
+        case AuthResponseType::SUCCESS: {
             status = ConnStatus::CONNECTED;
-            std::cout << "Connected to the server!" << std::endl;
+            std::cout << "Authentication Success" << std::endl;
         } break;
-        case ConnAck::USERNAME_TAKEN: {
+        case AuthResponseType::FAILURE: {
             status = ConnStatus::DISCONNECTED;
-            std::cout << "Username already taken" << std::endl;
+            std::cout << "Authentication failed" << std::endl;
         } break;
         default:
             status = ConnStatus::DISCONNECTED;
-            std::cout << "Unknown server ack: " << static_cast<uint8_t>(ack)
+            std::cout << "Unknown server ack: " << static_cast<int>(ack)
                       << std::endl;
     }
 }
@@ -127,30 +138,41 @@ bool Client::dh_handshake() {
 
 bool Client::handle_stdin() {
     std::string line;
-    if (!std::getline(std::cin, line)) return true;
 
-    if (line.starts_with("@") and line.size() > 1) {
-        size_t sp = line.find(' ');
-        std::string partner =
-            line.size() > 1
-                ? line.substr(
-                      1, sp == std::string::npos ? std::string::npos : sp - 1)
-                : "";
-        std::string msg = sp == std::string::npos ? "" : line.substr(sp + 1);
-        if (!partner.empty()) chat_partner = partner;
-        if (!msg.empty())
-            if (!send_msg(msg)) return false;
-    } else if (line.starts_with("/chat ")) {
-        chat_partner = line.substr(6);
-    } else if (line == "/who") {
-        if (!send_who()) return false;
-    } else if (line == "/quit") quit();
-    else if (!send_msg(line)) return false;
+    do {
+        if (!std::getline(std::cin, line)) {
+            quit();
+            return true;
+        }
+
+        if (line.starts_with("@") and line.size() > 1) {
+            size_t sp = line.find(' ');
+            std::string partner =
+                line.size() > 1
+                    ? line.substr(1, sp == std::string::npos ? std::string::npos
+                                                             : sp - 1)
+                    : "";
+            std::string msg =
+                sp == std::string::npos ? "" : line.substr(sp + 1);
+            if (!partner.empty()) chat_partner = partner;
+            if (!msg.empty())
+                if (!send_msg(msg)) return false;
+        } else if (line.starts_with("/chat ")) {
+            chat_partner = line.substr(6);
+        } else if (line == "/who") {
+            if (!send_who()) return false;
+        } else if (line == "/quit") {
+            quit();
+        } else if (!send_msg(line)) {
+            return false;
+        }
+    } while (std::cin.rdbuf()->in_avail() > 0);
     return true;
 }
 
 bool Client::handle_response() {
     SecureReader r(sockfd, shared_key);
+    if (!r.get_chunk()) return false;
 
     uint8_t packet_type;
     if (!r.get_u8(packet_type)) return false;
@@ -158,7 +180,8 @@ bool Client::handle_response() {
         case ResponseType::WHO: return handle_who_response(r);
         case ResponseType::MSG: return handle_msg_response(r);
     }
-    std::cerr << "Unknown response type: " << packet_type << std::endl;
+    std::cerr << "Unknown response type: " << static_cast<int>(packet_type)
+              << std::endl;
     return true;
 }
 
@@ -210,12 +233,23 @@ void Client::quit() {
 }
 
 int main(int argc, char* argv[]) {
-    if (argc != 4) {
-        std::cerr << "Usage: " << argv[0]
-                  << " <server-ip> <server-port> <username>" << std::endl;
+    std::vector<std::string> args;
+    bool is_signup = false;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        if (a == "--signup") is_signup = true;
+        else args.push_back(a);
+    }
+
+    if (args.size() != 4) {
+        std::cerr
+            << "Usage: " << argv[0]
+            << " <server-ip> <server-port> <username> <password> [--signup]"
+            << std::endl;
         std::exit(1);
     }
 
-    Client client(argv[1], std::atoi(argv[2]), argv[3]);
-    client.run();
+    Client client(args[0], std::atoi(args[1].c_str()), args[2], args[3],
+                  is_signup);
+    if (!is_signup) client.run();
 }

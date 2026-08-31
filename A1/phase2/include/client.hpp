@@ -13,12 +13,14 @@ enum class ConnStatus : uint8_t {
 };
 
 class Client {
-public:
-    Client(std::string server_ip, uint16_t server_port, std::string username);
+   public:
+    Client(std::string server_ip, uint16_t server_port, std::string username,
+           std::string password, bool is_signup);
     ~Client();
 
     void run();
-private:
+
+   private:
     int sockfd;
     sockaddr_in serv_addr;
     std::string username;
@@ -28,14 +30,14 @@ private:
 
     BIGNUM *priv_key, *pub_key;
     std::array<uint8_t, DH_SHARED_KEY_BYTES> shared_key;
-    BN_CTX *bn_ctx;
+    BN_CTX* bn_ctx;
 
     // in all these a false return means server got disconnected
     bool handle_stdin();
     bool handle_response();
-    bool handle_who_response(SecureReader &r);
-    bool handle_msg_response(SecureReader &r);
-    
+    bool handle_who_response(SecureReader& r);
+    bool handle_msg_response(SecureReader& r);
+
     bool dh_handshake();
 
     bool send_msg(std::string msg);

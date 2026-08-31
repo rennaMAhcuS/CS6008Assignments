@@ -3,6 +3,7 @@
 #include <sys/poll.h>
 #include <sys/socket.h>
 #include <iostream>
+#include <fstream>
 #include <vector>
 #include <unistd.h>
 #include <openssl/evp.h>
@@ -12,9 +13,12 @@
 #include "common.hpp"
 #include "dh.hpp"
 
-Server::Server(uint16_t port) : Server("0.0.0.0", port) {}
+Server::Server(uint16_t port, std::string cred_file)
+    : Server("0.0.0.0", port, cred_file) {
+}
 
-Server::Server(std::string ip_addr, uint16_t port) {
+Server::Server(std::string ip_addr, uint16_t port, std::string cred_file)
+    : cred_file(cred_file) {
     sockfd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     must(sockfd != -1, "Creating socket");
 
@@ -33,6 +37,19 @@ Server::Server(std::string ip_addr, uint16_t port) {
     bn_ctx = BN_CTX_new();
     priv_key = dh_gen_priv_key();
     pub_key = dh_get_public(priv_key, bn_ctx);
+
+    std::ifstream in(cred_file);
+    if (in) {
+        std::string uname, hex;
+        while (in >> uname >> hex) {
+            if (hex.size() != PW_HASH_BYTES * 2) continue;
+            PWHash h;
+            for (int i = 0; i < PW_HASH_BYTES; i++)
+                h[i] = static_cast<uint8_t>(
+                    std::stoul(hex.substr(i * 2, 2), nullptr, 16));
+            creds[uname] = h;
+        }
+    }
 }
 
 Server::~Server() {
@@ -55,6 +72,13 @@ void Server::start() {
                 std::perror("Accepting a client from the server queue");
                 continue;
             }
+
+            // making sure we don't block for a client for too long
+            // we're not doing any async/multi-threading so this is
+            // crucial. hopefully this is realistic
+            struct timeval tv { .tv_sec = 5, .tv_usec = 0 };
+            setsockopt(conn_sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
             if (handle_new_conn(conn_sockfd, client_addr))
                 fds.push_back({conn_sockfd, POLLIN, 0});
             else close(conn_sockfd);
@@ -86,29 +110,16 @@ bool Server::handle_new_conn(int conn_sockfd, sockaddr_in client_addr) {
     std::cout << "got a client! " << client_addr_str << ":"
               << ntohs(client_addr.sin_port) << std::endl;
 
+    if (fd_to_client.size() > MAX_ONLINE) return false;
+
     ClientConnection c;
     c.sockfd = conn_sockfd;
     c.ip_addr = client_addr_str;
     c.port = ntohs(client_addr.sin_port);
     if (!dh_handshake(c)) return false;
+    if (!handle_auth(c)) return false;
 
-    SecureReader r(conn_sockfd, c.shared_key);
-    std::string username;
-    if (!r.get_string(username, MAX_USERNAME_LEN)) return false;
-    std::cout << "'" << username << "' entered" << std::endl;
-
-    SecureWriter w(c.shared_key);
-    if (username_to_fd.contains(username)) {
-        w.put_u8(static_cast<uint8_t>(ConnAck::USERNAME_TAKEN));
-        w.send(conn_sockfd);
-        return false;
-    }
-
-    w.put_u8(static_cast<uint8_t>(ConnAck::OK));
-    if (!w.send(conn_sockfd)) return false;
-
-    c.username = username;
-    username_to_fd[username] = conn_sockfd;
+    username_to_fd[c.username] = conn_sockfd;
     fd_to_client[conn_sockfd] = std::move(c);
     return true;
 }
@@ -121,14 +132,13 @@ bool Server::dh_handshake(ClientConnection& c) {
     w.put_bytes(pub_str);
     if (!w.send(c.sockfd)) return false;
 
-    // get the client's (g ^ priv_key) mod p
+    // get the client's pub key
     Reader r(c.sockfd);
     std::vector<uint8_t> c_pub_str;
     if (!r.get_bytes(c_pub_str, DH_MAX_PUB_KEY_BYTES)) return false;
     BIGNUM* c_pub_key = BN_new();
     if (!BN_bin2bn(c_pub_str.data(), c_pub_str.size(), c_pub_key)) {
-        w.put_u8(static_cast<uint8_t>(ConnAck::DH_FAILED));
-        w.send(c.sockfd);
+        BN_free(c_pub_key);
         return false;
     }
 
@@ -142,6 +152,7 @@ bool Server::dh_handshake(ClientConnection& c) {
     if (!dh_get_shared_key_fgp(c.shared_key, fgp)) {
         std::cerr << "Couldn't get fgp" << std::endl;
     } else {
+        std::cout << "shared key fingerprint: " << std::endl;
         for (uint8_t b : fgp)
             std::cout << std::hex << std::setw(2) << std::setfill('0')
                       << static_cast<int>(b);
@@ -152,8 +163,74 @@ bool Server::dh_handshake(ClientConnection& c) {
     return true;
 }
 
+bool Server::handle_auth(ClientConnection& c) {
+    SecureReader r(c.sockfd, c.shared_key);
+    if (!r.get_chunk()) return false;
+    
+    uint8_t auth_req;
+    if (!r.get_u8(auth_req)) return false;
+
+    std::string username;
+    if (!r.get_string(username, MAX_USERNAME_LEN)) return false;
+
+    std::string password;
+    if (!r.get_string(password, MAX_PASSWORD_LEN)) return false;
+
+    c.username = username;
+    c.pw_hash = hash_password(password);
+
+    std::cout << "'" << username << ":" << password << "' entered" << std::endl;
+
+    switch (static_cast<AuthRequestType>(auth_req)) {
+        case AuthRequestType::SIGNUP: return handle_signup(c);
+        case AuthRequestType::LOGIN: return handle_login(c);
+    }
+    return false;
+}
+
+bool Server::handle_signup(const ClientConnection& c) {
+    SecureWriter w(c.shared_key);
+    if (username_to_fd.contains(c.username) or creds.contains(c.username)) {
+        w.put_u8(static_cast<uint8_t>(AuthResponseType::FAILURE));
+        w.send(c.sockfd);
+        return false;
+    }
+
+    creds[c.username] = c.pw_hash;
+
+    // sync to cred_file
+    std::ofstream out(cred_file, std::ios::app);
+    if (!out) {
+        std::cerr << "Couldn't open cred file for writing" << std::endl;
+    } else {
+        out << c.username << " ";
+        for (uint8_t b : c.pw_hash)
+            out << std::hex << std::setw(2) << std::setfill('0')
+                << static_cast<int>(b);
+        out << std::dec << "\n";
+    }
+
+    w.put_u8(static_cast<uint8_t>(AuthResponseType::SUCCESS));
+    w.send(c.sockfd);
+    return false;
+}
+
+bool Server::handle_login(const ClientConnection& c) {
+    SecureWriter w(c.shared_key);
+    if (username_to_fd.contains(c.username) or !creds.contains(c.username) or
+        creds[c.username] != c.pw_hash) {
+        w.put_u8(static_cast<uint8_t>(AuthResponseType::FAILURE));
+        w.send(c.sockfd);
+        return false;
+    }
+
+    w.put_u8(static_cast<uint8_t>(AuthResponseType::SUCCESS));
+    return w.send(c.sockfd);
+}
+
 bool Server::handle_request(ClientConnection& c) {
     SecureReader r(c.sockfd, c.shared_key);
+    if (!r.get_chunk()) return false;
     uint8_t packet_type;
     if (!r.get_u8(packet_type)) return false;
 
@@ -165,8 +242,8 @@ bool Server::handle_request(ClientConnection& c) {
             if (!handle_who_request(c, r)) return false;
             break;
         default: {
-            std::cerr << "Unknown msg type "
-                      << static_cast<uint8_t>(packet_type) << std::endl;
+            std::cerr << "Unknown msg type " << static_cast<int>(packet_type)
+                      << std::endl;
         } break;
     }
 
@@ -217,7 +294,7 @@ bool Server::handle_msg_request(ClientConnection& c, SecureReader& r) {
     return true;
 }
 
-bool Server::handle_who_request(ClientConnection& c, SecureReader& r) {
+bool Server::handle_who_request(ClientConnection& c, SecureReader&) {
 
     //
     // msg format:
@@ -254,6 +331,6 @@ int main(int argc, char* argv[]) {
         port = std::atoi(argv[2]);
     }
 
-    Server server(ip, port);
+    Server server(ip, port, "bin/passwd");
     server.start();
 }

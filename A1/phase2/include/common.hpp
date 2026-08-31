@@ -10,23 +10,20 @@
 #include <vector>
 
 constexpr int MAX_USERNAME_LEN = 10;
+constexpr int MAX_PASSWORD_LEN = 10;
 constexpr int MAX_MSG_LEN = 1024;
 constexpr int MAX_ONLINE = 10;
-
-enum class ConnAck : uint8_t {
-    OK = 0,
-    USERNAME_TAKEN = 1,
-    DH_FAILED = 2
-};
 
 enum class RequestType : uint8_t {
     MSG = 0,
     WHO = 1,
 };
-
 enum class ResponseType : uint8_t { MSG = 0, WHO = 1 };
 
-inline bool write_exact(int fd, std::span<const std::byte> buf) {
+enum class AuthRequestType : uint8_t { SIGNUP = 0, LOGIN = 1 };
+enum class AuthResponseType : uint8_t { SUCCESS = 0, FAILURE = 1 };
+
+inline bool write_exact(int fd, std::span<const uint8_t> buf) {
     size_t sent = 0;
     while (sent < buf.size()) {
         ssize_t w =
@@ -37,7 +34,7 @@ inline bool write_exact(int fd, std::span<const std::byte> buf) {
     return true;
 }
 
-inline bool read_exact(int fd, std::span<std::byte> buf) {
+inline bool read_exact(int fd, std::span<uint8_t> buf) {
     size_t got = 0;
     while (got < buf.size()) {
         ssize_t r = recv(fd, buf.data() + got, buf.size() - got, 0);
@@ -50,7 +47,7 @@ inline bool read_exact(int fd, std::span<std::byte> buf) {
 class Reader {
    protected:
     int fd;
-    virtual bool fetch(std::span<std::byte> buf) {
+    virtual bool fetch(std::span<uint8_t> buf) {
         return read_exact(fd, buf);
     }
 
@@ -60,12 +57,13 @@ class Reader {
     virtual ~Reader() = default;
 
     bool get_u8(uint8_t& out) {
-        return fetch(as_writable_bytes(std::span(&out, 1)));
+        return fetch(std::span(&out, 1));
     }
 
     bool get_u32(uint32_t& out) {
         uint32_t be;
-        if (!fetch(as_writable_bytes(std::span(&be, 1)))) return false;
+        if (!fetch(std::span(reinterpret_cast<uint8_t*>(&be), sizeof(be))))
+            return false;
         out = be32toh(be);
         return true;
     }
@@ -74,44 +72,45 @@ class Reader {
         uint32_t len;
         if (!get_u32(len) or len > max_len) return false;
         out.resize(len);
-        return fetch(as_writable_bytes(std::span(out.data(), out.size())));
+        return fetch(
+            std::span(reinterpret_cast<uint8_t*>(out.data()), out.size()));
     }
 
     bool get_bytes(std::vector<uint8_t>& out, uint32_t max_len) {
         uint32_t len;
         if (!get_u32(len) or len > max_len) return false;
         out.resize(len);
-        return fetch(as_writable_bytes(std::span(out.data(), out.size())));
+        return fetch(
+            std::span(reinterpret_cast<uint8_t*>(out.data()), out.size()));
     }
 };
 
 class Writer {
    protected:
-    std::vector<std::byte> buf;
+    std::vector<uint8_t> buf;
 
    public:
     virtual ~Writer() = default;
 
     void put_u8(uint8_t v) {
-        buf.push_back(std::byte(v));
+        buf.push_back(v);
     }
 
     void put_u32(uint32_t v) {
         uint32_t be = htobe32(v);
-        auto b = std::as_bytes(std::span(&be, 1));
+        auto b = std::span(reinterpret_cast<uint8_t*>(&be), sizeof(be));
         buf.insert(buf.end(), b.begin(), b.end());
     }
 
     void put_string(const std::string& s) {
         put_u32(s.size());
-        auto b = std::as_bytes(std::span(s.data(), s.size()));
+        auto b = std::span(s.data(), s.size());
         buf.insert(buf.end(), b.begin(), b.end());
     }
 
     void put_bytes(std::span<const uint8_t> data) {
         put_u32(data.size());
-        auto b = std::as_bytes(std::span(data.data(), data.size()));
-        buf.insert(buf.end(), b.begin(), b.end());
+        buf.insert(buf.end(), data.begin(), data.end());
     }
 
     virtual bool send(int fd) {
