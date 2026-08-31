@@ -2,6 +2,7 @@
 #include "crypto.hpp"
 #include <openssl/evp.h>
 #include <openssl/rand.h>
+#include <iostream>
 
 PWHash hash_password(const std::string& password) {
     PWHash ret;
@@ -35,7 +36,10 @@ bool SecureReader::get_chunk() {
     encrypted.erase(encrypted.begin(),
                     encrypted.begin() + NONCE_BYTES + TAG_BYTES);
 
-    if (!decrypt(encrypted, nonce, tag)) return false;
+    if (!decrypt(encrypted, nonce, tag)) {
+        std::cerr << "AES-GCM Decryption failed" << std::endl;
+        return false;
+    }
     auto b = std::span(encrypted);
     plaintext.assign(b.begin(), b.end());
 

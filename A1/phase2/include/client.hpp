@@ -40,7 +40,7 @@ class Client {
 
     bool dh_handshake();
 
-    bool send_msg(std::string msg);
+    bool send_msg(const std::string& msg);
     bool send_who();
     void quit();
 };

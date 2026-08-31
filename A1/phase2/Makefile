@@ -4,18 +4,27 @@ CXX = g++
 CXXFLAGS = -std=c++20 -Wall -Wextra -pedantic -ggdb -Iinclude -MMD -MP
 LDFLAGS = -lcrypto
 
-all: bin/server bin/client
+all: bin/server bin/client bin/mitm bin/tamper_test
 
 bin:
 	mkdir -p bin
 
-bin/server: src/server.cpp src/crypto.cpp src/dh.cpp | bin
-	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) 
+bin/%.o: src/%.cpp | bin
+	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-bin/client: src/client.cpp src/crypto.cpp src/dh.cpp | bin
-	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS) 
+bin/server: bin/server.o bin/crypto.o bin/dh.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
+
+bin/client: bin/client.o bin/crypto.o bin/dh.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
+
+bin/tamper_test: bin/tamper_test.o bin/crypto.o bin/dh.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
+
+bin/mitm: bin/mitm.o bin/crypto.o bin/dh.o
+	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
 
 -include bin/*.d
 
 clean:
-	rm -f bin/server bin/client bin/*.d
+	rm -f bin/server bin/client bin/tamper_test bin/mitm bin/*.o bin/*.d

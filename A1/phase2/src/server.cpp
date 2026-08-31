@@ -110,7 +110,7 @@ bool Server::handle_new_conn(int conn_sockfd, sockaddr_in client_addr) {
     std::cout << "got a client! " << client_addr_str << ":"
               << ntohs(client_addr.sin_port) << std::endl;
 
-    if (fd_to_client.size() > MAX_ONLINE) return false;
+    if (fd_to_client.size() >= MAX_ONLINE) return false;
 
     ClientConnection c;
     c.sockfd = conn_sockfd;
@@ -179,7 +179,7 @@ bool Server::handle_auth(ClientConnection& c) {
     c.username = username;
     c.pw_hash = hash_password(password);
 
-    std::cout << "'" << username << ":" << password << "' entered" << std::endl;
+    std::cout << "'" << username << "' entered" << std::endl;
 
     switch (static_cast<AuthRequestType>(auth_req)) {
         case AuthRequestType::SIGNUP: return handle_signup(c);

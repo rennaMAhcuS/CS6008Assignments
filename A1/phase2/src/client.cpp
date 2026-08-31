@@ -166,7 +166,7 @@ bool Client::handle_stdin() {
         } else if (!send_msg(line)) {
             return false;
         }
-    } while (std::cin.rdbuf()->in_avail() > 0);
+    } while (status == ConnStatus::CONNECTED && std::cin.rdbuf()->in_avail() > 0);
     return true;
 }
 
@@ -213,7 +213,7 @@ bool Client::handle_msg_response(SecureReader& r) {
     return true;
 }
 
-bool Client::send_msg(std::string msg) {
+bool Client::send_msg(const std::string& msg) {
     SecureWriter w(shared_key);
     w.put_u8(static_cast<uint8_t>(RequestType::MSG));
     w.put_string(chat_partner);
