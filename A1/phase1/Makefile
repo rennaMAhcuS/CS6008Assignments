@@ -1,7 +1,7 @@
 .PHONY: all clean
 
 CXX = g++
-CXXFLAGS = -std=c++20 -Wall -Wextra -pedantic -ggdb -Iinclude -MMD -MP
+CXXFLAGS = -std=c++20 -Wall -Wextra -pedantic -g -Iinclude -MMD -MP
 
 all: bin/server bin/client
 

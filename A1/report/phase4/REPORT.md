@@ -13,3 +13,5 @@
 * Server can't read the text, but still prints this encrypted ciphertext.
 * Server could still MITM this, as there's no certificates involved as in
   phase3
+
+The topology is the same as in phase2, with mallory absent

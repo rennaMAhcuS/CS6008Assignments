@@ -144,7 +144,7 @@ int main(int argc, char *argv[]) {
         std::cerr << "Usage: " << argv[0] << " <ip> <port>" << std::endl;
         std::cerr << "  ip    server's ip addr"
                   << std::endl;
-        std::cerr << "  port  port to listen on" << std::endl;
+        std::cerr << "  port  server's port" << std::endl;
         std::exit(argc < 2 || argc > 3);
     }
 

@@ -1,7 +1,7 @@
 .PHONY: all clean
 
 CXX = g++
-CXXFLAGS = -std=c++20 -Wall -Wextra -pedantic -ggdb -Iinclude -MMD -MP
+CXXFLAGS = -std=c++20 -Wall -Wextra -pedantic -g -Iinclude -MMD -MP
 LDFLAGS = -lcrypto
 
 all: bin/server bin/client bin/mitm bin/tamper_test bin/pop_test

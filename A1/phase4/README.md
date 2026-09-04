@@ -21,3 +21,14 @@ Dummy key for proof of possession test:
 ```
 $ openssl genrsa -out pki/dummy.key 2048
 ```
+
+### Usage
+
+```sh
+❯ ./bin/server -h  
+Usage: ./bin/server [ip] <port>
+  ip    address to bind to (default: 0.0.0.0)
+  port  port to listen on
+❯ ./bin/client -h
+Usage: ./bin/client <server-ip> <server-port> <username> <password> [--signup]
+```
