@@ -28,7 +28,6 @@ services:
   resolver:
     build: .
     image: dnssec-phase1
-    container_name: resolver
     cap_add:
       - NET_ADMIN
     volumes:
@@ -43,7 +42,6 @@ services:
   root-ns:
     build: .
     image: dnssec-phase1
-    container_name: root-ns
     cap_add:
       - NET_ADMIN
     volumes:
@@ -56,7 +54,6 @@ services:
   tld-ns:
     build: .
     image: dnssec-phase1
-    container_name: tld-ns
     cap_add:
       - NET_ADMIN
     volumes:
@@ -69,7 +66,6 @@ services:
   domain-ns:
     build: .
     image: dnssec-phase1
-    container_name: domain-ns
     cap_add:
       - NET_ADMIN
     volumes:
@@ -84,21 +80,19 @@ services:
   edge-router:
     build: .
     image: dnssec-phase1
-    container_name: edge-router
     cap_add:
       - NET_ADMIN
-    sysctls:
+    sysctls: # Kernel params
       - net.ipv4.ip_forward=1
     networks:
       client-sub:
         ipv4_address: 172.16.1.2
       resolv-sub:
         ipv4_address: 172.16.2.2
-    command: ["sleep", "infinity"] # static routes added in the routing step
+    command: ["sleep", "infinity"]
   core-router:
     build: .
     image: dnssec-phase1
-    container_name: core-router
     cap_add:
       - NET_ADMIN
     sysctls:
