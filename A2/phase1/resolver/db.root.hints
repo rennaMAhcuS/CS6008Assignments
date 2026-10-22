@@ -1,0 +1,4 @@
+; Root hints — the resolver's starting point for iteration.
+; Points at OUR root-ns, not the real IANA roots.
+.           3600    IN  NS  root-ns.
+root-ns.    3600    IN  A   172.16.3.10
