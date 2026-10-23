@@ -73,6 +73,8 @@ Testing/
 
 # A1
 A1/pki/
+
+# A2
 *.private
 K*+*.key
 K*+*.private
