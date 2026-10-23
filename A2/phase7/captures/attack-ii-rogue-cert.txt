@@ -1,0 +1,9 @@
+# Attempt (ii): impersonate resolver with rogue (self-signed) cert on attacker
+
+## refuse-cleartext client (validates CA + hostname) -> REJECTED
+$ dig +tls +tls-ca=/etc/ssl/ca.crt +tls-hostname=resolver.cs6008.local @172.16.1.100 example.com
+;; TLS peer certificate verification for 172.16.1.100#853 failed: self-signed certificate
+
+## non-validating client (no CA check) -> ACCEPTS rogue
+$ dig +tls @172.16.1.100 example.com
+example.com.  3600  IN  A  172.16.1.30

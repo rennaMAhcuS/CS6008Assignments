@@ -1,0 +1,11 @@
+# Attempt (iii): deny the encrypted transport (attacker on-path drops TCP 853,
+# relays+forges UDP 53), forcing a cleartext fallback
+
+## refuse-cleartext client (DoT only) -> FAILS, no answer
+$ dig +tls ... @resolver.cs6008.local example.com
+;; Connection to 172.16.2.10#853 for example.com failed: timed out.
+;; no servers could be reached
+
+## permit-cleartext client (DoT then plain) -> falls back, lands on rogue
+$ dig +tls ... @resolver.cs6008.local || dig +short @resolver.cs6008.local example.com
+172.16.1.30

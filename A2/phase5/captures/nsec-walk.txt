@@ -1,0 +1,9 @@
+walking example.com via NSEC at 172.16.3.30
+  example.com.
+  backup.example.com.
+  dev.example.com.
+  domain-ns.example.com.
+  git.example.com.
+  mail.example.com.
+  vpn.example.com.
+  www.example.com.

@@ -1,0 +1,6 @@
+# Client A (stub): dig + curl
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 9053
+;; flags: qr rd ra ad; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1
+; EDNS: version: 0, flags:; udp: 1232
+example.com.		3515	IN	A	172.16.1.30
+    <h1>I welcome you to example.com!</h1>

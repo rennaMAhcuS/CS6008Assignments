@@ -31,6 +31,13 @@ I've added a script that does this using the docker images, at
 And each named.conf should have `db.*.signed`, instead of plain `db.*`
 
 ## Answer to questions
+* On the forged response, the resolver returns SERVFAIL and the client's fetch
+  fails. This is unlike Phase 2, where the forged answer was accepted and the
+  client got the rogue page.
+* this is because the resolver now validates the answer's RRSIG against the
+  DNSKEY, chained via DS up to our root KSK trust anchor. The attacker rewrote
+  the A record but can't produce a matching RRSIG (no private key), so the
+  signature check fails and the resolver refuses the answer.
 * An attacker on path can read the DNS requests, responses fully as they're in
   plaintext. It's just that they can't tamper. It provides integrity, not
   confidentiality

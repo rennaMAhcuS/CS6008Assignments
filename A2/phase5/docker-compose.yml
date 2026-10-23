@@ -1,0 +1,184 @@
+services:
+  # The 172.16.1.0/24 section, aka client-sub
+  client:
+    build: .
+    image: dnssec-phase5
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ./client/resolv.conf:/etc/resolv.conf:ro
+    networks:
+      client-sub:
+        ipv4_address: 172.16.1.10
+    command:
+      [
+        "sh",
+        "-c",
+        "ip route add 172.16.2.0/24 via 172.16.1.2; exec sleep infinity",
+      ]
+  webserver:
+    build: .
+    image: dnssec-phase5
+    cap_add:
+      - NET_ADMIN
+    networks:
+      client-sub:
+        ipv4_address: 172.16.1.20
+    volumes:
+      - ./web:/web:ro
+    working_dir: /web
+    command: ["python3", "-m", "http.server", "80"]
+  rogue-web:
+    build: .
+    image: dnssec-phase5
+    cap_add:
+      - NET_ADMIN
+    networks:
+      client-sub:
+        ipv4_address: 172.16.1.30
+    volumes:
+      - ./rogue-web:/web:ro
+    working_dir: /web
+    command: ["python3", "-m", "http.server", "80"]
+
+  # The 172.16.2.0/24 section, aka the resolv-sub
+  resolver:
+    build: .
+    image: dnssec-phase5
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ./resolver/named.conf:/etc/bind/named.conf:ro
+      - ./resolver/db.root.hints:/etc/bind/db.root.hints:ro
+    networks:
+      resolv-sub:
+        ipv4_address: 172.16.2.10
+    command:
+      [
+        "sh",
+        "-c",
+        "ip route add 172.16.3.0/24 via 172.16.2.3; ip route add 172.16.1.0/24 via 172.16.2.2; chmod 644 /etc/bind/rndc.key; exec named -g -c /etc/bind/named.conf",
+      ]
+
+  attacker:
+    build: .
+    image: dnssec-phase5
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    sysctls:
+      - net.ipv4.ip_forward=0
+    volumes:
+      - ./attacker:/src:ro
+    networks:
+      resolv-sub:
+        ipv4_address: 172.16.2.100
+    command:
+      [
+        "sh",
+        "-c",
+        "ip route add 172.16.3.0/24 via 172.16.2.3; gcc /src/walk.c -o /usr/local/bin/walk -lpcap; exec sleep infinity",
+      ]
+
+  # The 172.16.3.0/24 section, aka the auth-sub
+  root-ns:
+    build: .
+    image: dnssec-phase5
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ./authoritative/root/named.conf:/etc/bind/named.conf:ro
+      - ./authoritative/root/db.root.signed:/etc/bind/db.root.signed:ro
+    networks:
+      auth-sub:
+        ipv4_address: 172.16.3.10
+    command:
+      [
+        "sh",
+        "-c",
+        "ip route add 172.16.2.0/24 via 172.16.3.3; exec named -g -c /etc/bind/named.conf",
+      ]
+  tld-ns:
+    build: .
+    image: dnssec-phase5
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ./authoritative/tld/named.conf:/etc/bind/named.conf:ro
+      - ./authoritative/tld/db.com.signed:/etc/bind/db.com.signed:ro
+    networks:
+      auth-sub:
+        ipv4_address: 172.16.3.20
+    command:
+      [
+        "sh",
+        "-c",
+        "ip route add 172.16.2.0/24 via 172.16.3.3; exec named -g -c /etc/bind/named.conf",
+      ]
+  domain-ns:
+    build: .
+    image: dnssec-phase5
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ./authoritative/domain/named.conf:/etc/bind/named.conf:ro
+      - ./authoritative/domain/db.example.com.signed:/etc/bind/db.example.com.signed:ro
+    networks:
+      auth-sub:
+        ipv4_address: 172.16.3.30
+    command:
+      [
+        "sh",
+        "-c",
+        "ip route add 172.16.2.0/24 via 172.16.3.3; exec named -g -c /etc/bind/named.conf",
+      ]
+
+  # The routers
+  edge-router:
+    build: .
+    image: dnssec-phase5
+    cap_add:
+      - NET_ADMIN
+    sysctls: # Kernel params
+      - net.ipv4.ip_forward=1
+    networks:
+      client-sub:
+        ipv4_address: 172.16.1.2
+      resolv-sub:
+        ipv4_address: 172.16.2.2
+    command: ["sleep", "infinity"]
+  core-router:
+    build: .
+    image: dnssec-phase5
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      - net.ipv4.ip_forward=1
+    networks:
+      resolv-sub:
+        ipv4_address: 172.16.2.3
+      auth-sub:
+        ipv4_address: 172.16.3.3
+    command:
+      [
+        "sh",
+        "-c",
+        "exec sleep infinity",
+      ]
+
+networks:
+  client-sub:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.16.1.0/24
+  resolv-sub:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.16.2.0/24
+  auth-sub:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.16.3.0/24

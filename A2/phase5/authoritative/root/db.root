@@ -1,0 +1,14 @@
+$TTL 3600
+@   IN  SOA root-ns. admin.root-ns. (
+            1          ; serial
+            3600       ; refresh
+            900        ; retry
+            604800     ; expire
+            3600 )     ; negative-cache TTL
+
+@           IN  NS  root-ns.
+root-ns.    IN  A   172.16.3.10
+
+com.            IN  NS  tld-ns.com.
+tld-ns.com.     IN  A   172.16.3.20
+com.			IN DS 36293 13 2 85295D9B0C375760C5DADD83CFC4C80E081F3072A9478F684159D02B 34A22E2E
