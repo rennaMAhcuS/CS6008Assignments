@@ -1,0 +1,694 @@
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+\usepackage{parskip}
+
+\definecolor{codebg}{RGB}{245,245,245}
+\definecolor{codeframe}{RGB}{200,200,200}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    backgroundcolor=\color{codebg},
+    frame=single,
+    rulecolor=\color{codeframe},
+    framesep=4pt,
+    breaklines=true,
+    breakatwhitespace=false,
+    columns=fullflexible,
+    keepspaces=true,
+    upquote=true,
+    showstringspaces=false,
+}
+
+\titleformat{\section}{\Large\bfseries}{}{0em}{}
+\titleformat{\subsection}{\large\bfseries}{}{0em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries}{}{0em}{}
+
+\setcounter{secnumdepth}{-1}
+
+\newcommand{\code}[1]{\lstinline[breaklines=true]|#1|}
+
+\title{\textbf{CS6008: Network Security}\\[0.3em]
+\Large Assignment 1: Building a Secure Chat Application}
+\author{Awez}
+\date{\today}
+
+\begin{document}
+\sloppy
+\pagestyle{empty}
+
+\maketitle
+\tableofcontents
+\clearpage
+
+% ============================================================
+\section{Phase 1: Baseline Chat Application}
+% ============================================================
+
+\subsection{Protocol Used}
+\begin{itemize}[leftmargin=*]
+    \item Each client initiates a TCP connection to the server given the
+    server's IP address and port.
+    \item Server waits for the client to send its username in the format
+    \code{[len][username]}; it blocks for such an input.
+    \item The server checks if the username is already logged in, and
+    depending on that sends a 1-byte enum ACK to the client regarding
+    success/failure.
+    \item When a client wants to send any request, the first byte is the
+    request type, again an enum.
+    \item For a \code{/who} request, it's \code{RequestType::WHO}; for a
+    message-sending request it's
+    \code{[RequestType::MSG][dest_len][dest_username][msg_len][msg]}.
+    \item The client doesn't receive any ACK regarding whether the
+    destination is online: if the destination is offline, the message is
+    just dropped by the server.
+    \item Similarly, each response's first byte is the type, again an enum.
+    E.g.\ for a \code{/who} response, the server sends
+    \code{[ResponseType::WHO][\#entries]<[\#entry_len][username]...>}. For
+    message responses it's similar:
+    \code{[ResponseType::MSG][src_len][src_username][msg_len][msg]}.
+    \item Both client and server are single threaded currently, using
+    POSIX's \code{poll} API for I/O between multiple sockets and stdin (for
+    clients).
+\end{itemize}
+
+\subsection{Interface}
+Here's how the interface looks:
+
+\begin{lstlisting}
+$ ./bin/client 127.0.0.1 8080 awez
+Connected to the server!
+/who
+Online:
+awez
+mohana
+@mohana hi
+/chat mohana
+hello mohana!
+/quit
+$
+
+# where from another terminal there's another client:
+$ ./bin/client 127.0.0.1 8080 mohana
+Connected to the server!
+Message from awez:
+'hi'
+Message from awez:
+'hello mohana!'
+$
+
+# and the server logs:
+$ ./bin/server 8080
+got a client! 127.0.0.1:41518
+'mohana' entered
+got a client! 127.0.0.1:41532
+'awez' entered
+awez -> mohana
+'hi'
+awez -> mohana
+'hello mohana!'
+^C
+$
+
+# if another client tries to take username mohana while the first
+# one is online:
+$ ./bin/client 127.0.0.1 8080 mohana
+Username already taken
+Not connected to the server
+$
+\end{lstlisting}
+
+\subsection{Topology}
+For the pcap whose screenshots are attached, we used 3 Fedora VMs on the
+same network, with one VM (\code{fedora-1}) acting as the server, and the
+other two as clients. The IP addresses were assigned by the VM manager
+(\code{libvirt} in this case):
+\begin{itemize}[leftmargin=*]
+    \item \code{fedora-1} (192.168.122.208): Server
+    \item \code{fedora-2} (192.168.122.66): Client (awez)
+    \item \code{fedora-3} (192.168.122.47): Client (mohana)
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth,height=0.8\textheight,keepaspectratio]{phase1/screenshots/packets.png}
+    \caption{Wireshark capture of a single message packet between client
+    and server: payload is plaintext and fully readable.}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth,height=0.7\textheight,keepaspectratio]{phase1/screenshots/A-server-stream.png}
+    \caption{Follow TCP Stream between client A (awez) and the server: plaintext chunks clearly visible.}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth,height=0.7\textheight,keepaspectratio]{phase1/screenshots/B-server-stream.png}
+    \caption{Follow TCP Stream between client B (mohana) and the server: plaintext chunks clearly visible.}
+\end{figure}
+
+\subsection{Few Known Limitations}
+\begin{itemize}[leftmargin=*]
+    \item The server just blocks for client input at some places, e.g.\
+    waiting for the username initially, potentially blocking the whole
+    application. We could add a timeout, but this isn't much of a problem
+    in our setup.
+    \item When the client sends a message, it doesn't know if the message
+    was received by the destination: it could've been dropped. Only the
+    server can see which messages are delivered and which are dropped.
+\end{itemize}
+
+\clearpage
+% ============================================================
+\section{Phase 2: Client-Server Confidentiality via Diffie--Hellman}
+% ============================================================
+
+\subsection{Protocol Description}
+We're using the Diffie--Hellman algorithm with $g = 2$ and $p$ according to
+the 2048-bit prime number group from
+\href{https://www.rfc-editor.org/info/rfc3526/\#section-3}{RFC 3526}.
+
+\begin{itemize}[leftmargin=*]
+    \item Server generates a random private key on startup, which it uses
+    throughout its lifetime, say \code{s_priv}.
+    \item Similarly, the client generates \code{c_priv}.
+    \item After each connection with a client, the server sends
+    \code{g ^ s_priv mod p} (\code{s_pub}); it also expects
+    the client to send \code{g ^ c_priv mod p}
+    (\code{c_pub}).
+    \item Using this they derive a 256B shared secret.
+    \item The shared key used in AES-GCM for communication is a SHA-256
+    hash of this.
+    \item We use this hash instead of the plain key because the original
+    shared secret isn't randomly distributed, i.e.\ an Eve can distinguish
+    a sequence of these keys from a random number sequence with
+    non-negligible probability.
+    \item The hash we use (SHA-256) guarantees that the 32B shared key we
+    get is random enough that no such PPT (polynomial probabilistic time)
+    Eve exists.
+\end{itemize}
+
+\subsubsection{Fingerprints}
+Both server and client print their fingerprints on connection just to
+verify that they have arrived at the same shared key. This is just a hash
+of the shared secret.
+
+\subsection{Wireshark Captures}
+The setup has 3 VMs: \code{fedora-1} has the server, \code{fedora-2,3} have
+the two clients. The traffic is analyzed from the virtual bridge provided
+by the VM manager (\code{libvirt}), where every packet exchanged by the
+VMs can be observed.
+
+The images below show a payload packet between the client and the server: nothing in this is readable, even though the messages exchanged were
+plaintext at the application level. This can be compared with Phase 1's
+capture where we could clearly read the plaintext.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth,height=0.7\textheight,keepaspectratio]{phase2/screenshots/A-server.png}
+    \caption{Payload packet between client A (awez) and server: unreadable ciphertext.}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth,height=0.7\textheight,keepaspectratio]{phase2/screenshots/B-server.png}
+    \caption{Payload packet between client B (mohana) and server: unreadable ciphertext.}
+\end{figure}
+
+The whole stream of bytes exchanged between each client and server is
+shown below, confirming that nothing is readable: compare with Phase 1's
+stream captures, where a lot of chunks were readable.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth,height=0.7\textheight,keepaspectratio]{phase2/screenshots/A-server-stream.png}
+    \caption{Follow TCP Stream, client A (awez) $\leftrightarrow$ server: ciphertext throughout.}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth,height=0.7\textheight,keepaspectratio]{phase2/screenshots/B-server-stream.png}
+    \caption{Follow TCP Stream, client B (mohana) $\leftrightarrow$ server: ciphertext throughout.}
+\end{figure}
+
+\subsection{Tamper Detection}
+A malicious client implementation is written in \code{src/tamper_test.cpp}
+which does the auth phase and then encrypts a message with the derived
+secret key, but flips one byte in the ciphertext. The server displays a
+decryption failure in its logs. A lot of the code in the implementation is
+just copy-paste of the server/client implementations.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\linewidth,height=0.7\textheight,keepaspectratio]{phase2/screenshots/tampered.png}
+    \caption{Server log showing an AES-GCM authentication/decryption
+    failure after a single ciphertext byte was flipped.}
+\end{figure}
+
+\subsection{MITM Attack}
+\begin{itemize}[leftmargin=*]
+    \item The setup has 4 VMs: \code{fedora-1} is the server again.
+    \code{fedora-2} is a client which connects to the actual server.
+    Mallory runs its malicious program \code{mitm} (implementation in
+    \code{src/mitm.cpp}) on \code{fedora-4}. Another client,
+    \code{fedora-3}, is configured to send all its packets to
+    \code{fedora-4}: in real life this could be a proxy.
+    \item IPs recorded, for what's in the images:
+    \begin{itemize}
+        \item \code{fedora-1}: 192.168.122.208
+        \item \code{fedora-2}: 192.168.122.66
+        \item \code{fedora-3}: 192.168.122.47
+        \item \code{fedora-4}: 192.168.122.143
+    \end{itemize}
+    \item The malicious program on \code{fedora-4} initially does a DH
+    exchange with \code{fedora-3} and also with \code{fedora-1} (server),
+    and then just relays the packets from client to server, and responses
+    from server back to the client. This creates an illusion to the
+    client that it's securely connected to the server, but Mallory can
+    read each packet, since the secure channel between client and Mallory
+    breaks at Mallory.
+    \item The image below shows the attack. \code{fedora-2} client is
+    awez, who's securely connected to the server. \code{fedora-3} is
+    mohana, who's instead connected to Mallory acting as man in the
+    middle, and Mallory is able to read messages that mohana expects only
+    her, awez, and the server to read.
+    \item The MITM output also shows two fingerprints, confirming that it
+    performs DH with both server and client.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth,height=0.85\textheight,keepaspectratio]{phase2/screenshots/mitm.png}
+    \caption{MITM proxy transparently relaying and reading traffic between
+    mohana and the real server, while awez talks to the server directly.}
+\end{figure}
+
+\begin{itemize}[leftmargin=*]
+    \item One way the victim could've detected such an attack was by
+    confirming the fingerprint with the server through an out-of-band
+    channel, where we know Mallory doesn't exist. Anyways, most users
+    won't look at the fingerprint and verify it.
+    \item In real life this goes unnoticed as users aren't expected to
+    know about fingerprints and verify that they're the same, allowing
+    Mallory to easily slip away.
+\end{itemize}
+
+\clearpage
+% ============================================================
+\section{Phase 3: Server Authentication via PKI}
+% ============================================================
+
+\subsection{PKI Setup}
+There's a CA named ``A1-CA'' generated, with its cert (self-signed)
+\code{ca.crt} and key \code{ca.key}. A key was also generated for the
+server: \code{server.key}, and the CA signed it to produce
+\code{server.crt}, with reasonable expiry parameters.
+
+\begin{lstlisting}[language=bash]
+# CA's priv key
+$ openssl genrsa -out ca.key 2048
+
+# CA's cert
+$ openssl req -x509 -new -key ca.key -sha256 -days 3650 \
+    -subj "/CN=A1-CA" -out ca.crt
+
+# Server's priv key, CSR
+$ openssl genrsa -out server.key 2048
+$ openssl req -new -key server.key -subj "/CN=chatserver" -out server.csr
+
+# CA signed server CSR
+$ openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key \
+    -CAcreateserial -days 825 -sha256 -out server.crt
+\end{lstlisting}
+
+Dummy key for the proof-of-possession test:
+\begin{lstlisting}[language=bash]
+$ openssl genrsa -out pki/dummy.key 2048
+\end{lstlisting}
+
+\subsection{Flow}
+\begin{itemize}[leftmargin=*]
+    \item Before any DH flow starts, the server signs its DH key with
+    \code{server.key} and sends both \code{server.crt}, the DH pubkey, and
+    its signature blob to the client. See
+    \code{src/server.cpp:Server::dh_send_pubkey}.
+    \item The client first gets \code{server.crt} and verifies that it's
+    signed by the pubkey in \code{ca.crt} (assumed to be public and baked
+    into all clients/servers). It also checks the CN field is
+    ``chatserver''.
+    \item The client then sends its pubkey unsigned. We could make it
+    sign for client-side auth (similar to mTLS), but we felt that was too
+    much for now.
+    \item The client also checks whether the signature on the DH key
+    matches the pubkey in \code{server.crt}. This way the server proves it
+    has the private key corresponding to \code{server.crt}: only then
+    could it sign the DH pubkey.
+    \item If any of this fails, the client disconnects immediately with
+    an appropriate error message.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth,height=0.8\textheight,keepaspectratio]{phase3/screenshots/normal.png}
+    \caption{Legitimate flow: server and two clients validate the
+    certificate, verify proof-of-possession, and complete the DH exchange
+    with matching fingerprints.}
+\end{figure}
+
+\subsection{MITM Attacks We Did}
+\begin{itemize}[leftmargin=*]
+    \item One was the plain MITM from Phase 2, which has no info about
+    sending/checking certs, so the client sees garbage from the MITM and
+    rejects it.
+    \item There's another attack in \code{src/pop_test.cpp} which emulates
+    a MITM having \code{server.crt}, but not the relevant
+    \code{server.key}: which is supposed to be secret. Here it uses a
+    \code{dummy.key} for doing all the ops \code{server.key} did.
+    \item The client again detects it when the signature verification
+    fails, so this MITM attack is useless.
+    \item In all these attacks, the client disconnects before sending
+    even the username or password, giving no useful information about the
+    communication.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth,height=0.85\textheight,keepaspectratio]{phase3/screenshots/plain_mitm.png}
+    \caption{Phase 2's MITM proxy re-run against Phase 3: it never
+    presents a certificate, so the victim client (mohana) refuses to
+    proceed: contrast with the Phase 2 result, where the same attack
+    succeeded.}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth,height=0.85\textheight,keepaspectratio]{phase3/screenshots/pop.png}
+    \caption{Proof-of-possession bypass attempt: attacker presents the
+    real \code{server.crt} but signs with \code{dummy.key} instead of
+    \code{server.key}. The client's signature verification fails and it
+    disconnects.}
+\end{figure}
+
+\subsection{VM Topology}
+The topology was exactly the same as in Phase 2: see Section 2 above.
+
+\clearpage
+% ============================================================
+\section{Phase 4: End-to-End Encryption Between Clients}
+% ============================================================
+
+\subsection{E2E Setup}
+\begin{itemize}[leftmargin=*]
+    \item In DH, when we say ``pubkey'', it's \code{g^privkey mod p}.
+    \item An \code{/e2e} command from a client sends an
+    \code{\_\_E2E\_INIT\_\_} message, with the DH pubkey.
+    \item This DH pubkey is generated fresh for every target client and
+    every new \code{/e2e}: a new keypair is generated and sent to the
+    relevant user.
+    \item Upon receipt of every \code{\_\_E2E\_INIT\_\_}, the client
+    extracts the pubkey, generates its own keypair, and sends back the
+    relevant pubkey. It also calculates the shared key and stores it in a
+    map (username $\rightarrow$ key state).
+    \item Upon receipt of every \code{\_\_E2E\_ACK\_\_}, it calculates the
+    shared key and stores it.
+    \item Going forward, if a message is sent to any username present in
+    the map, it's encrypted with that shared key.
+    \item The server can't read the text, but still relays and logs the
+    encrypted ciphertext.
+    \item The server could still MITM this, as there are no certificates
+    involved for the client-to-client link (unlike Phase 3's
+    client-to-server link).
+\end{itemize}
+
+The topology is the same as in Phase 2, with Mallory absent.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth,height=0.85\textheight,keepaspectratio]{phase4/screenshots/working_evidence.png}
+    \caption{awez and mohana set up an E2E session with \code{/e2e},
+    exchange messages, and the fingerprints match on both sides. The
+    server log (left) is readable before the E2E session starts, and
+    opaque ciphertext (\code{\_\_E2E\_ACK\_\_}/\code{\_\_E2E\_MSG\_\_})
+    afterwards.}
+\end{figure}
+
+\clearpage
+% ============================================================
+\section{Phase 5: Forward Secrecy}
+% ============================================================
+
+\subsection{Forward Secrecy}
+\begin{itemize}[leftmargin=*]
+    \item An attacker who later compromises a single key can decrypt the
+    messages exchanged with that key.
+    \item That is, for an interval of \code{E2E_REKEY_INTERVAL_SECS}.
+    \item Since after that period ends a newer keypair is used, which is
+    independent of the previous keypair, the attacker has to do the effort
+    again to get this new keypair.
+    \item Without rotation, one such compromise would compromise the
+    entire history of the conversation between A and B: far more
+    catastrophic compared to a 1-minute interval window.
+\end{itemize}
+
+\subsection{Race Avoidance}
+\begin{itemize}[leftmargin=*]
+    \item Both clients run their own 60-second timer, so both could send
+    \code{\_\_E2E\_INIT\_\_} to each other around the same time, each
+    deriving from a different keypair pair: they'd end up on different
+    keys and nothing would decrypt.
+    \item Fix: on getting an \code{\_\_E2E\_INIT\_\_} while we already
+    have our own un-ACKed one out to that same peer, we break the tie by
+    username: the smaller username stays the initiator and ignores the
+    incoming INIT, the other drops its own attempt and responds normally.
+    Only one side's negotiation actually completes per round, so both
+    always land on the same key.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth,height=0.85\textheight,keepaspectratio]{phase5/screenshots/working.png}
+    \caption{The shared key is recycled every minute, with fingerprints
+    and timestamps printed on both sides after every rotation: and a
+    message sent immediately after a rotation is still delivered and
+    decrypted correctly.}
+\end{figure}
+
+The topology is the same as in Phase 2, with Mallory absent.
+
+\clearpage
+% ============================================================
+\section*{Appendix: Generative AI Usage}
+\addcontentsline{toc}{section}{Appendix: Generative AI Usage}
+% ============================================================
+
+I used Claude (Anthropic, via Claude Code) throughout this assignment, for
+both conceptual/explanatory help and direct implementation help. This
+appendix summarizes the prompts used, grouped by phase. Where a single
+session covered many small back-and-forth messages, I've summarized the
+categories of prompts rather than reproducing every line verbatim.
+
+\subsection*{General / Setup}
+\begin{itemize}[leftmargin=*]
+    \item Help setting up and debugging the libvirt VM topology
+    (fedora-1..4), firewalld connectivity issues between VMs, and rsync
+    commands to sync code across VMs for each phase's demo.
+    \item ``check fedora-2's ip now'' and similar VM-IP-lookup requests
+    during multi-VM demo setup.
+\end{itemize}
+
+\subsection*{Phase 1}
+Finalizing the Phase 1 report and confirming the Wireshark plaintext
+evidence was adequate.
+
+\subsection*{Phase 2}
+\begin{itemize}[leftmargin=*]
+    \item Conceptual questions on implementing Diffie--Hellman from first
+    principles with OpenSSL's \code{BIGNUM}/\code{BN_mod_exp}.
+    \item Conceptual walkthrough of AES-256-GCM via the OpenSSL EVP API
+    (encrypt/decrypt, nonce/tag handling).
+    \item Design discussion on the \code{Reader}/\code{Writer}/
+    \code{SecureReader}/\code{SecureWriter} class hierarchy (why
+    \code{fetch}/\code{send} need to be \code{virtual}, \code{std::byte}
+    vs \code{uint8_t} for the wire buffers).
+    \item ``ok not wasting the context you already have... can you
+    thoroughly [go] all over phase 2 code to find critical mistakes'': a
+    full bug-hunting pass over the Phase 2 codebase (server, client,
+    crypto, dh, mitm, tamper\_test), which surfaced and fixed: an
+    off-by-one on \code{MAX_ONLINE}, a server logging plaintext
+    passwords, a \code{/quit} mid-batch bug, an \code{mitm.cpp}
+    \code{poll()} loop that never exited on peer disconnect, and a
+    misleading usage string.
+    \item Design discussion (and explicit pushback) on whether the MITM
+    and tamper-detection tools should subclass \code{Client}/
+    \code{SecureWriter}: rejected an inheritance-based design as ``such
+    a hack'' and asked for standalone procedural tools instead, reusing
+    only the free DH functions.
+    \item Direct implementation help fixing the specific bugs found
+    above.
+    \item Follow-up git-education questions unrelated to code changes:
+    effects of \code{commit --amend} + \code{push --force-with-lease} on
+    other clones, and whether git deletes old objects after an amend
+    (answered via explanation, no repo changes made).
+\end{itemize}
+
+\subsection*{Phase 3}
+\begin{itemize}[leftmargin=*]
+    \item Conceptual walkthrough of what a CA is, the difference between
+    the server's long-lived signing keypair and its per-connection DH
+    keypair, and specifically what ``proof of possession'' means and why
+    sending a certificate alone doesn't prove it (initially assumed it
+    did, and asked for correction on this).
+    \item ``what's meant by server proving it possesses the private key
+    corresponding to cert... isn't sending the cert regarding pubkey
+    automatically proving servers possession of priv key?'': a genuine
+    misunderstanding, and the answer directly shaped the
+    sign-the-DH-pubkey-with-the-cert-key design.
+    \item Help debugging OpenSSL CLI commands for generating the CA,
+    server CSR, and signed cert (a \code{-x509} flag mistake that
+    produced a certificate instead of a CSR).
+    \item Design discussion on where to place cert-loading/verification
+    code (factoring a new \code{pki.hpp}/\code{pki.cpp} module out of
+    \code{common.hpp}, mirroring the existing \code{dh.hpp}/\code{dh.cpp}
+    split): explicitly said ``i'll create. you're here to guide me, not
+    do everything yourself'' when Claude attempted to write the new file
+    directly, after which Claude switched to describing changes rather
+    than writing files unless asked for a fix directly.
+    \item Direct implementation help for \code{aes_gcm_encrypt}/
+    \code{aes_gcm_decrypt} (explicitly requested: ``implement these two
+    in crypto.cpp'') and for fixing several bugs found together in
+    \code{client.cpp}'s DH-handshake/cert-verification flow (a buffer
+    overwritten by the signature bytes, a \code{verify_signature} stub
+    needing a real \code{EVP_DigestVerify} implementation).
+    \item Code review requests on \code{mitm.cpp} and a new
+    \code{pop_test.cpp} tool (proof-of-possession bypass test using a
+    \code{dummy.key} instead of the real \code{server.key}), including a
+    request to add a \code{<listen-port>} CLI argument to both.
+    \item ``no it's not used anywhere after dh\_handshake right, so
+    what's the point'': pushback that correctly identified an
+    unnecessary class member (\code{ca_cert}) Claude had suggested; the
+    member was removed.
+    \item Help writing the OpenSSL commands section and MITM/POP-bypass
+    sections of the Phase 3 report, and checking whether specific
+    screenshots satisfied the assignment's evidence requirements.
+\end{itemize}
+
+\subsection*{Phase 4}
+\begin{itemize}[leftmargin=*]
+    \item Conceptual walkthrough of the required client-to-client E2E
+    design: the \code{/e2e} command flow, the
+    \code{\_\_E2E\_INIT\_\_}/\code{\_\_E2E\_ACK\_\_}/\code{\_\_E2E\_MSG\_\_}
+    wire tags, why the E2E DH keypair must be independent of the
+    client-server DH keypair, and why the server must stay unable to
+    derive the E2E key.
+    \item ``so with some ssl commands i gen server.key,crt? then all the
+    above changes will be in server's constructor...'': talking through
+    where the new logic should live before writing anything.
+    \item ``how can I do that now? do I have to copy whatever is there in
+    SecureReader,Writer here?'': led to factoring the AES-GCM logic out
+    of \code{SecureReader}/\code{SecureWriter} into standalone
+    \code{aes_gcm_encrypt}/\code{aes_gcm_decrypt} functions, reused by
+    both the client-server layer and the new E2E layer.
+    \item ``implement these two in crypto.cpp'': direct implementation
+    request.
+    \item Multiple rounds of code review on the \code{/e2e} handling in
+    \code{client.cpp}, which surfaced and fixed real bugs: wrong
+    \code{BIGNUM} used when sizing/serializing a pubkey, a pending peer's
+    private key never being stored in the \code{peers} map,
+    \code{send_msg} always addressing \code{chat_partner} instead of the
+    actual message recipient (breaking the ACK reply path), an
+    unconditional \code{return false} that disconnected the client after
+    every plain chat message, and \code{@user msg} bypassing E2E
+    encryption entirely.
+    \item ``yeah so the flow is, there's a CA... isn't that a bit
+    indirection'' and similar clarifying questions asked when confused
+    about which keypair was being discussed.
+    \item A full automated bug-hunt requested explicitly (``spawn an opus
+    agent'') over the Phase 4 E2E code, which found and had fixed:
+    missing DH public-key validation (allowing a degenerate/predictable
+    shared key), E2E parse failures disconnecting the whole client
+    instead of being recoverable, a use-after-free risk in the INIT
+    failure path, and several \code{BIGNUM} leaks.
+    \item Help writing the Phase 4 report section and checking a
+    screenshot against the assignment's required fingerprint-match and
+    server-log-opacity evidence.
+\end{itemize}
+
+\subsection*{Phase 5}
+\begin{itemize}[leftmargin=*]
+    \item ``why do we miss -sha256, -days in generating server CSR''
+    (Phase 3 carryover question) and general conceptual questions on PEM
+    vs.\ DER encoding for sending a certificate over the wire.
+    \item Design discussion on what the 60-second rekey timer needs to
+    touch: whether it applies per-peer or globally, and how to wire a
+    periodic check into the existing \code{poll()}-based event loop.
+    \item ``so acc to our current impl, just sending an \_\_E2E\_INIT\_\_
+    would be enough... this would also not lead to any races as described
+    in point 3 right?'': proposed an approach and asked Claude to check
+    it for correctness; Claude found it was \emph{not} race-free and
+    explained the concrete failure scenario (both sides overwriting each
+    other's pending handshake state).
+    \item ``this is only for timer initiated, '/e2e' can still happen and
+    cause these races?'': follow-up that generalized the fix from
+    ``gate the timer'' to ``make the INIT handler itself
+    collision-safe,'' which was the actual correct fix.
+    \item ``what defines a handshake completion?'': led to the
+    discussion of asymmetric initiator/responder completion timing and
+    the resulting need for a grace-period fallback key.
+    \item ``pls tell the race-free protocol to follow'': requested a
+    full written protocol description before any code was written.
+    \item ``pls implement these bro, i'm a bit confused'': explicit
+    request to implement the discussed protocol (added
+    \code{pending}/\code{prev_shared_key}/timestamps to \code{PeerInfo},
+    \code{start_e2e_handshake}, \code{check_rekeys}, the username
+    tie-break in the INIT handler, and the dual-key decrypt fallback in
+    the message handler).
+    \item A second full automated bug-hunt requested explicitly (``check
+    with an opus agent'') over the new rekey protocol, which found and
+    had fixed: \code{pending} able to get stuck forever if an ACK never
+    arrived, the ACK sent before the new key was actually
+    derived/validated, old key material freed with \code{BN_free}
+    instead of \code{BN_clear_free}/\code{OPENSSL_cleanse}, an
+    uninitialized-array read, a dropped \code{last_rotated} timestamp on
+    carry-forward, and a harmless self-assignment.
+    \item ``fixed 1, 2. can you fix 3-7?'': explicit request to
+    implement the remaining fixes from that review.
+    \item ``why's [OPENSSL\_cleanse] used instead of say free? reason?
+    one line simple answer'': conceptual question on secure memory
+    wiping.
+    \item ``in start\_e2e\_handshake, if we're anyways copying that much
+    stuff, why don't we initialize p with peers[peer]?'' and the
+    follow-up ``one issue is in the error case (send\_msg fails), the
+    current impl doesn't touch peers, but now we'd be touching. weird.'': proposed a simplification, Claude pointed out a shallow-copy
+    aliasing bug it would introduce, and a further ordering issue in the
+    revised version was found and fixed independently (the final
+    \code{start_e2e_handshake} only touches the \code{peers} map after
+    \code{send_msg} succeeds).
+    \item ``add the timestamp fix'': direct implementation request,
+    followed by ``add it in common.hpp instead'' once deciding where it
+    should live.
+    \item Help writing the Phase 5 report's forward-secrecy explanation
+    and race-avoidance section, matching the tone/format of the earlier
+    phase reports: with an explicit instruction to keep it short and
+    drop a verification section that wasn't judged necessary.
+\end{itemize}
+
+\subsection*{Final Review}
+A full audit request (``check everything thoroughly if I've attached and
+completed everything'') across all five phases' source, reports,
+screenshots, and READMEs, which surfaced: a missing README in
+\code{phase2/}, three phases sharing an identical placeholder README with
+no actual run instructions, this GenAI-usage appendix, and several
+uncommitted changes.
+
+\end{document}
