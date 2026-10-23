@@ -34,4 +34,15 @@ at 257 DNSKEY record.
 And each named.conf should have `db.*.signed`, instead of plain `db.*`
 
 ## Answer to questions
-
+* An attacker on path can read the DNS requests, responses fully as they're in
+  plaintext. It's just that they can't tamper. It provides integrity, not
+  confidentiality
+* There's no private key in the repo.
+* We're using ECDSAP256SHA256 (algorithm 13) for signing.
+  * Pros: small keys and signatures, so DNS responses stay small (less
+    fragmentation/truncation and less amplification), and signing/verifying
+    is fast.
+  * Cons: it's newer than RSA, so a few very old validators might not know
+    algorithm 13 and would treat the zone as unsigned rather than reject it.
+  * RSASHA256 is the main alternative: supported everywhere, but much larger
+    keys and signatures mean bigger responses.
