@@ -27,10 +27,7 @@ dnssec-signzone -S -o . db.root
 ```
 
 I've added a script that does this using the docker images, at
-`scripts/sign_zones.sh`. After running these, make sure to update
-`resolver/named.conf` with the root's KSK, which can be found out via looking
-at 257 DNSKEY record.
-
+`scripts/sign_zones.sh`. 
 And each named.conf should have `db.*.signed`, instead of plain `db.*`
 
 ## Answer to questions

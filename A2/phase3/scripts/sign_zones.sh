@@ -30,6 +30,14 @@ sign_zone tld com db.com
 put_ds "$AUTH/root/db.root" "$AUTH/tld/dsset-com."
 sign_zone root . db.root
 
-echo
-echo "Root KSK:"
-grep -h 'DNSKEY 257' "$AUTH"/root/K.*.key
+KSK=$(grep -h 'DNSKEY 257' "$AUTH"/root/K.*.key | head -1 \
+    | sed -E 's/.*DNSKEY 257 3 13 //; s/[[:space:]]+$//')
+CONF="resolver/named.conf"
+sed -i '/trust-anchors {/,/};/d' "$CONF"
+cat >> "$CONF" <<EOF
+
+trust-anchors {
+    "." static-key 257 3 13 "$KSK";
+};
+EOF
+echo "wrote root KSK anchor to $CONF"

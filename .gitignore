@@ -74,3 +74,7 @@ Testing/
 # A1
 A1/pki/
 *.private
+K*+*.key
+K*+*.private
+*.signed
+dsset-*

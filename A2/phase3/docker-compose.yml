@@ -77,7 +77,7 @@ services:
       [
         "sh",
         "-c",
-        # "gcc /src/spoof.c -o /usr/local/bin/spoof -lpcap && exec /usr/local/bin/spoof",
+        # "gcc /src/spoof.c -o /usr/local/bin/spoof -lpcap && exec /usr/local/bin/spoof forge",
         "gcc /src/spoof.c -o /usr/local/bin/spoof -lpcap && exec /usr/local/bin/spoof forge",
       ]
 
