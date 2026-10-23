@@ -40,14 +40,15 @@
 
 \title{\textbf{CS6008: Network Security}\\[0.3em]
 \Large Assignment 1: Building a Secure Chat Application}
-\author{Awez}
-\date{\today}
+\author{Awez \& Mohana (23b1080 \& 23b1017)}
+\date{Fall 2026}
 
 \begin{document}
 \sloppy
 \pagestyle{empty}
 
 \maketitle
+\thispagestyle{empty}
 \tableofcontents
 \clearpage
 
@@ -129,9 +130,10 @@ $
 \end{lstlisting}
 
 \subsection{Topology}
-For the pcap whose screenshots are attached, we used 3 Fedora VMs on the
-same network, with one VM (\code{fedora-1}) acting as the server, and the
-other two as clients. The IP addresses were assigned by the VM manager
+Only one laptop was used. For the pcap whose screenshots are attached, we used
+3 Fedora VMs on the same network, with one VM (\code{fedora-1}) acting as the
+server, and the other two as clients. The IP addresses were assigned by the VM
+manager
 (\code{libvirt} in this case):
 \begin{itemize}[leftmargin=*]
     \item \code{fedora-1} (192.168.122.208): Server
@@ -492,11 +494,12 @@ The topology is the same as in Phase 2, with Mallory absent.
 \addcontentsline{toc}{section}{Appendix: Generative AI Usage}
 % ============================================================
 
-I used Claude (Anthropic, via Claude Code) throughout this assignment, for
-both conceptual/explanatory help and direct implementation help. This
-appendix summarizes the prompts used, grouped by phase. Where a single
-session covered many small back-and-forth messages, I've summarized the
-categories of prompts rather than reproducing every line verbatim.
+We used Claude (Anthropic, via Claude Code) throughout this assignment,
+for conceptual/explanatory help and implementation help at few places.
+This appendix summarizes the prompts used, grouped by phase. Where a
+single session covered many small back-and-forth messages, we've
+summarized the categories of prompts rather than reproducing every line
+verbatim.
 
 \subsection*{General / Setup}
 \begin{itemize}[leftmargin=*]
@@ -506,10 +509,6 @@ categories of prompts rather than reproducing every line verbatim.
     \item ``check fedora-2's ip now'' and similar VM-IP-lookup requests
     during multi-VM demo setup.
 \end{itemize}
-
-\subsection*{Phase 1}
-Finalizing the Phase 1 report and confirming the Wireshark plaintext
-evidence was adequate.
 
 \subsection*{Phase 2}
 \begin{itemize}[leftmargin=*]
@@ -521,174 +520,45 @@ evidence was adequate.
     \code{SecureReader}/\code{SecureWriter} class hierarchy (why
     \code{fetch}/\code{send} need to be \code{virtual}, \code{std::byte}
     vs \code{uint8_t} for the wire buffers).
-    \item ``ok not wasting the context you already have... can you
-    thoroughly [go] all over phase 2 code to find critical mistakes'': a
-    full bug-hunting pass over the Phase 2 codebase (server, client,
-    crypto, dh, mitm, tamper\_test), which surfaced and fixed: an
-    off-by-one on \code{MAX_ONLINE}, a server logging plaintext
-    passwords, a \code{/quit} mid-batch bug, an \code{mitm.cpp}
-    \code{poll()} loop that never exited on peer disconnect, and a
-    misleading usage string.
+    \item ``can you thoroughly go all over phase 2 code to find critical
+    mistakes'' over the Phase 2 codebase (server, client, crypto, dh,
+    mitm, tamper\_test), which surfaced many bugs: an off-by-one on
+    \code{MAX_ONLINE}, a server logging plaintext passwords, a
+    \code{/quit} mid-batch bug, an \code{mitm.cpp} \code{poll()} loop that
+    never exited on peer disconnect, and a misleading usage string.
     \item Design discussion (and explicit pushback) on whether the MITM
     and tamper-detection tools should subclass \code{Client}/
-    \code{SecureWriter}: rejected an inheritance-based design as ``such
-    a hack'' and asked for standalone procedural tools instead, reusing
-    only the free DH functions.
-    \item Direct implementation help fixing the specific bugs found
-    above.
-    \item Follow-up git-education questions unrelated to code changes:
-    effects of \code{commit --amend} + \code{push --force-with-lease} on
-    other clones, and whether git deletes old objects after an amend
-    (answered via explanation, no repo changes made).
+    \code{SecureWriter}.
 \end{itemize}
 
 \subsection*{Phase 3}
 \begin{itemize}[leftmargin=*]
-    \item Conceptual walkthrough of what a CA is, the difference between
-    the server's long-lived signing keypair and its per-connection DH
-    keypair, and specifically what ``proof of possession'' means and why
-    sending a certificate alone doesn't prove it (initially assumed it
-    did, and asked for correction on this).
-    \item ``what's meant by server proving it possesses the private key
-    corresponding to cert... isn't sending the cert regarding pubkey
-    automatically proving servers possession of priv key?'': a genuine
-    misunderstanding, and the answer directly shaped the
-    sign-the-DH-pubkey-with-the-cert-key design.
     \item Help debugging OpenSSL CLI commands for generating the CA,
-    server CSR, and signed cert (a \code{-x509} flag mistake that
-    produced a certificate instead of a CSR).
+    server CSR, and signed cert.
     \item Design discussion on where to place cert-loading/verification
     code (factoring a new \code{pki.hpp}/\code{pki.cpp} module out of
     \code{common.hpp}, mirroring the existing \code{dh.hpp}/\code{dh.cpp}
-    split): explicitly said ``i'll create. you're here to guide me, not
-    do everything yourself'' when Claude attempted to write the new file
-    directly, after which Claude switched to describing changes rather
-    than writing files unless asked for a fix directly.
-    \item Direct implementation help for \code{aes_gcm_encrypt}/
-    \code{aes_gcm_decrypt} (explicitly requested: ``implement these two
-    in crypto.cpp'') and for fixing several bugs found together in
-    \code{client.cpp}'s DH-handshake/cert-verification flow (a buffer
-    overwritten by the signature bytes, a \code{verify_signature} stub
-    needing a real \code{EVP_DigestVerify} implementation).
+    split).
     \item Code review requests on \code{mitm.cpp} and a new
     \code{pop_test.cpp} tool (proof-of-possession bypass test using a
-    \code{dummy.key} instead of the real \code{server.key}), including a
-    request to add a \code{<listen-port>} CLI argument to both.
-    \item ``no it's not used anywhere after dh\_handshake right, so
-    what's the point'': pushback that correctly identified an
-    unnecessary class member (\code{ca_cert}) Claude had suggested; the
-    member was removed.
-    \item Help writing the OpenSSL commands section and MITM/POP-bypass
-    sections of the Phase 3 report, and checking whether specific
-    screenshots satisfied the assignment's evidence requirements.
+    \code{dummy.key} instead of the real \code{server.key}).
 \end{itemize}
 
 \subsection*{Phase 4}
-\begin{itemize}[leftmargin=*]
-    \item Conceptual walkthrough of the required client-to-client E2E
-    design: the \code{/e2e} command flow, the
-    \code{\_\_E2E\_INIT\_\_}/\code{\_\_E2E\_ACK\_\_}/\code{\_\_E2E\_MSG\_\_}
-    wire tags, why the E2E DH keypair must be independent of the
-    client-server DH keypair, and why the server must stay unable to
-    derive the E2E key.
-    \item ``so with some ssl commands i gen server.key,crt? then all the
-    above changes will be in server's constructor...'': talking through
-    where the new logic should live before writing anything.
-    \item ``how can I do that now? do I have to copy whatever is there in
-    SecureReader,Writer here?'': led to factoring the AES-GCM logic out
-    of \code{SecureReader}/\code{SecureWriter} into standalone
-    \code{aes_gcm_encrypt}/\code{aes_gcm_decrypt} functions, reused by
-    both the client-server layer and the new E2E layer.
-    \item ``implement these two in crypto.cpp'': direct implementation
-    request.
-    \item Multiple rounds of code review on the \code{/e2e} handling in
-    \code{client.cpp}, which surfaced and fixed real bugs: wrong
-    \code{BIGNUM} used when sizing/serializing a pubkey, a pending peer's
-    private key never being stored in the \code{peers} map,
-    \code{send_msg} always addressing \code{chat_partner} instead of the
-    actual message recipient (breaking the ACK reply path), an
-    unconditional \code{return false} that disconnected the client after
-    every plain chat message, and \code{@user msg} bypassing E2E
-    encryption entirely.
-    \item ``yeah so the flow is, there's a CA... isn't that a bit
-    indirection'' and similar clarifying questions asked when confused
-    about which keypair was being discussed.
-    \item A full automated bug-hunt requested explicitly (``spawn an opus
-    agent'') over the Phase 4 E2E code, which found and had fixed:
-    missing DH public-key validation (allowing a degenerate/predictable
-    shared key), E2E parse failures disconnecting the whole client
-    instead of being recoverable, a use-after-free risk in the INIT
-    failure path, and several \code{BIGNUM} leaks.
-    \item Help writing the Phase 4 report section and checking a
-    screenshot against the assignment's required fingerprint-match and
-    server-log-opacity evidence.
-\end{itemize}
+Multiple rounds of code review on the \code{/e2e} handling in
+\code{client.cpp}, outputs of which helped in fixing a few bugs.
 
 \subsection*{Phase 5}
 \begin{itemize}[leftmargin=*]
-    \item ``why do we miss -sha256, -days in generating server CSR''
-    (Phase 3 carryover question) and general conceptual questions on PEM
-    vs.\ DER encoding for sending a certificate over the wire.
     \item Design discussion on what the 60-second rekey timer needs to
     touch: whether it applies per-peer or globally, and how to wire a
     periodic check into the existing \code{poll()}-based event loop.
-    \item ``so acc to our current impl, just sending an \_\_E2E\_INIT\_\_
-    would be enough... this would also not lead to any races as described
-    in point 3 right?'': proposed an approach and asked Claude to check
-    it for correctness; Claude found it was \emph{not} race-free and
-    explained the concrete failure scenario (both sides overwriting each
-    other's pending handshake state).
-    \item ``this is only for timer initiated, '/e2e' can still happen and
-    cause these races?'': follow-up that generalized the fix from
-    ``gate the timer'' to ``make the INIT handler itself
-    collision-safe,'' which was the actual correct fix.
-    \item ``what defines a handshake completion?'': led to the
-    discussion of asymmetric initiator/responder completion timing and
-    the resulting need for a grace-period fallback key.
-    \item ``pls tell the race-free protocol to follow'': requested a
-    full written protocol description before any code was written.
-    \item ``pls implement these bro, i'm a bit confused'': explicit
-    request to implement the discussed protocol (added
-    \code{pending}/\code{prev_shared_key}/timestamps to \code{PeerInfo},
-    \code{start_e2e_handshake}, \code{check_rekeys}, the username
-    tie-break in the INIT handler, and the dual-key decrypt fallback in
-    the message handler).
-    \item A second full automated bug-hunt requested explicitly (``check
-    with an opus agent'') over the new rekey protocol, which found and
-    had fixed: \code{pending} able to get stuck forever if an ACK never
-    arrived, the ACK sent before the new key was actually
-    derived/validated, old key material freed with \code{BN_free}
-    instead of \code{BN_clear_free}/\code{OPENSSL_cleanse}, an
-    uninitialized-array read, a dropped \code{last_rotated} timestamp on
-    carry-forward, and a harmless self-assignment.
-    \item ``fixed 1, 2. can you fix 3-7?'': explicit request to
-    implement the remaining fixes from that review.
-    \item ``why's [OPENSSL\_cleanse] used instead of say free? reason?
-    one line simple answer'': conceptual question on secure memory
-    wiping.
-    \item ``in start\_e2e\_handshake, if we're anyways copying that much
-    stuff, why don't we initialize p with peers[peer]?'' and the
-    follow-up ``one issue is in the error case (send\_msg fails), the
-    current impl doesn't touch peers, but now we'd be touching. weird.'': proposed a simplification, Claude pointed out a shallow-copy
-    aliasing bug it would introduce, and a further ordering issue in the
-    revised version was found and fixed independently (the final
-    \code{start_e2e_handshake} only touches the \code{peers} map after
-    \code{send_msg} succeeds).
-    \item ``add the timestamp fix'': direct implementation request,
-    followed by ``add it in common.hpp instead'' once deciding where it
-    should live.
-    \item Help writing the Phase 5 report's forward-secrecy explanation
-    and race-avoidance section, matching the tone/format of the earlier
-    phase reports: with an explicit instruction to keep it short and
-    drop a verification section that wasn't judged necessary.
+    \item ``so acc to our current impl, just sending an
+    \_\_E2E\_INIT\_\_ would be enough... this would also not lead to any
+    races as described in point 3 right?'': we proposed an approach and
+    asked Claude to check it for correctness; Claude found it was NOT
+    race-free and explained the concrete failure scenario (both sides
+    overwriting each other's pending handshake state).
 \end{itemize}
-
-\subsection*{Final Review}
-A full audit request (``check everything thoroughly if I've attached and
-completed everything'') across all five phases' source, reports,
-screenshots, and READMEs, which surfaced: a missing README in
-\code{phase2/}, three phases sharing an identical placeholder README with
-no actual run instructions, this GenAI-usage appendix, and several
-uncommitted changes.
 
 \end{document}
