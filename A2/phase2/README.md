@@ -1,18 +1,7 @@
-```Dockerfile
-### REF ###
-# bind9 - `named` daemon (+ named-checkconf / named-checkzone / rndc)
-# bind9-dnsutils - dig, delv, nslookup
-# tcpdump - packet capture on core-router
-# iputils-ping - connectivity debugging
-```
-
-Docker Desktop's VM runs bridged frames through host iptables and DROPS our
-no-NAT routed packets as their source IP is "foreign" to the bridge they cross
-(e.g. the client's 172.16.1.10 arriving on the resolver subnet). It must be 0.
-
-```sh
-docker run --rm --privileged --network host dnssec-phase1 sh -c 'echo 0 > /proc/sys/net/bridge/bridge-nf-call-iptables'
-
-# For Linux - containers are directly created from namespaces:
-sudo sysctl -w net.bridge.bridge-nf-call-iptables=0
-```
+- Plain DNS can be forged by someone on-path, like the `attacker` container here
+- The resolver in no way checks the authenticity of the DNS response
+- The responses are in plaintext, so an on-path attacker can selectively modify
+  few responses, as we're doing with A responses to `example.com` here
+- In `attacker/spoof.c:51`, we're checking the field in the DNS response which
+  corresponds to who the `A` response is for, whether it's equal to
+  `example.com`. Hence the non-target names are untouched.
