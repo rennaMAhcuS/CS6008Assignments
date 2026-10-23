@@ -5,8 +5,8 @@ services:
     image: dnssec-phase1
     cap_add:
       - NET_ADMIN
-    dns:
-      - 172.16.2.10 # resolve via OUR resolver, not Docker's
+    volumes:
+      - ./client/resolv.conf:/etc/resolv.conf:ro
     networks:
       client-sub:
         ipv4_address: 172.16.1.10
