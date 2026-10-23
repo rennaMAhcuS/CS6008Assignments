@@ -347,16 +347,16 @@ existence to NSEC3 and show the same walk recovers nothing.
 \subsection{Verify}
 A name that does not exist still gets an authenticated denial.
 
-\placeholder{A nonexistent name still gets an authenticated denial (NXDOMAIN
+\fig{phase5/media/authenticated-denial.png}{0.85}{A nonexistent name still gets an authenticated denial (NXDOMAIN
 with the \code{ad} flag).}
 
 \subsection{Attack}
 Starting from the apex, the walker follows the NSEC chain and recovers every
 name. After switching to NSEC3, the same walk is blocked.
 
-\placeholder{The NSEC walk recovering all names of \code{example.com} from the
+\fig{phase5/media/NSEC-walk.png}{0.85}{The NSEC walk recovering all names of \code{example.com} from the
 apex.}
-\placeholder{After switching to NSEC3, the same walk is blocked and recovers no
+\fig{phase5/media/blocked-NSEC-walk.png}{0.85}{After switching to NSEC3, the same walk is blocked and recovers no
 names.}
 
 \subsection{Answers}
@@ -402,19 +402,12 @@ We run two clients: Client A is an ordinary stub (the OS resolver and curl), and
 Client B validates locally with \code{delv}, holding the root key as its own
 trust anchor.
 
-\subsection{Verify}
-Relaying transparently, the client still resolves \code{example.com} and fetches
-the real page.
-
-\placeholder{Transparent relay on the last mile: the client still resolves
-\code{example.com} to 172.16.1.20 and fetches the real page.}
-
 \subsection{Attack}
 With forging on, we fetch the site from both clients.
 
-\placeholder{Client A (stub): \code{example.com} resolves to 172.16.1.30 and
+\fig{phase6/media/clientA-stub.png}{0.85}{Client A (stub): \code{example.com} resolves to 172.16.1.30 and
 curl returns the rogue page.}
-\placeholder{Client B (validating): \code{delv} reports ``RRSIG failed to
+\fig{phase6/media/clientB-validating.png}{0.85}{Client B (validating): \code{delv} reports ``RRSIG failed to
 verify'' and refuses the forged answer.}
 
 \subsection{Answers}
@@ -461,15 +454,15 @@ The client resolves over DoT with the certificate validating cleanly, upstream
 DNSSEC still holds, and a capture on \code{edge-router} shows no cleartext DNS
 for the lookup, only TCP 853.
 
-\placeholder{Clean DoT resolution: the real answer with the \code{ad} flag, and
+\fig{phase7/media/verify-dot-with-capture.png}{0.9}{Clean DoT resolution: the real answer with the \code{ad} flag, and
 a capture showing only TCP 853 (no cleartext port 53).}
 
 \subsection{Attack}
 We mount three attempts, each against both clients.
 
-\placeholder{Attempt (ii), rogue certificate: the strict client rejects it, a
+\fig{phase7/media/rogue-cert.png}{0.85}{Attempt (ii), rogue certificate: the strict client rejects it, a
 non-validating client accepts it and gets 172.16.1.30.}
-\placeholder{Attempt (iii), deny the transport: the strict client times out, the
+\fig{phase7/media/deny.png}{0.85}{Attempt (iii), deny the transport: the strict client times out, the
 permit client falls back to cleartext and is forged to 172.16.1.30.}
 
 \subsection{Answers}
