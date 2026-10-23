@@ -2,7 +2,7 @@ services:
   # The 172.16.1.0/24 section, aka client-sub
   client:
     build: .
-    image: dnssec-phase1
+    image: dnssec-phase2
     cap_add:
       - NET_ADMIN
     volumes:
@@ -18,7 +18,7 @@ services:
       ]
   webserver:
     build: .
-    image: dnssec-phase1
+    image: dnssec-phase2
     cap_add:
       - NET_ADMIN
     networks:
@@ -30,7 +30,7 @@ services:
     command: ["python3", "-m", "http.server", "80"]
   rogue-web:
     build: .
-    image: dnssec-phase1
+    image: dnssec-phase2
     cap_add:
       - NET_ADMIN
     networks:
@@ -44,7 +44,7 @@ services:
   # The 172.16.2.0/24 section, aka the resolv-sub
   resolver:
     build: .
-    image: dnssec-phase1
+    image: dnssec-phase2
     cap_add:
       - NET_ADMIN
     volumes:
@@ -57,15 +57,17 @@ services:
       [
         "sh",
         "-c",
-        "ip route add 172.16.3.0/24 via 172.16.2.3; ip route add 172.16.1.0/24 via 172.16.2.2; exec named -g -c /etc/bind/named.conf",
+        "ip route add 172.16.3.0/24 via 172.16.2.3; ip route add 172.16.1.0/24 via 172.16.2.2; chmod 644 /etc/bind/rndc.key; exec named -g -c /etc/bind/named.conf",
       ]
 
   attacker:
     build: .
-    image: dnssec-phase1
+    image: dnssec-phase2
     cap_add:
       - NET_ADMIN
       - NET_RAW
+    sysctls: # do NOT forward in-kernel, or a genuine copy races (and beats) our forged relay
+      - net.ipv4.ip_forward=0
     volumes:
       - ./attacker:/src:ro
     networks:
@@ -75,13 +77,13 @@ services:
       [
         "sh",
         "-c",
-        "gcc /src/spoof.c -o /usr/local/bin/spoof -lpcap && exec /usr/local/bin/spoof forge"
+        "gcc /src/spoof.c -o /usr/local/bin/spoof -lpcap && exec /usr/local/bin/spoof forge",
       ]
 
   # The 172.16.3.0/24 section, aka the auth-sub
   root-ns:
     build: .
-    image: dnssec-phase1
+    image: dnssec-phase2
     cap_add:
       - NET_ADMIN
     volumes:
@@ -98,7 +100,7 @@ services:
       ]
   tld-ns:
     build: .
-    image: dnssec-phase1
+    image: dnssec-phase2
     cap_add:
       - NET_ADMIN
     volumes:
@@ -115,7 +117,7 @@ services:
       ]
   domain-ns:
     build: .
-    image: dnssec-phase1
+    image: dnssec-phase2
     cap_add:
       - NET_ADMIN
     volumes:
@@ -134,7 +136,7 @@ services:
   # The routers
   edge-router:
     build: .
-    image: dnssec-phase1
+    image: dnssec-phase2
     cap_add:
       - NET_ADMIN
     sysctls: # Kernel params
@@ -147,7 +149,7 @@ services:
     command: ["sleep", "infinity"]
   core-router:
     build: .
-    image: dnssec-phase1
+    image: dnssec-phase2
     cap_add:
       - NET_ADMIN
     sysctls:
