@@ -5,7 +5,6 @@ cd "$(dirname "$0")/.."
 AUTH="authoritative"
 ALG="ECDSAP256SHA256"
 
-# "nods" leaves example.com signed but publishes no DS for it in com (Run B).
 MODE="${1:-withds}"
 
 sign_zone() {

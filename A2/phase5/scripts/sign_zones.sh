@@ -5,7 +5,6 @@ cd "$(dirname "$0")/.."
 AUTH="authoritative"
 ALG="ECDSAP256SHA256"
 
-# MODE: nsec (default, walkable) or nsec3 (hashed denial, not walkable).
 MODE="${1:-nsec}"
 DOMAIN_OPT=""
 [ "$MODE" = nsec3 ] && DOMAIN_OPT="-3 DEADBEEF"

@@ -1,0 +1,574 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{mathpazo}
+\usepackage{fontspec}
+\setmonofont{JetBrainsMonoNerdFontMono-}[
+    Path=/home/awez/.local/share/fonts/,
+    Extension=.ttf,
+    UprightFont=*Regular,
+    ItalicFont=*Italic,
+    BoldFont=*Bold,
+    BoldItalicFont=*BoldItalic,
+    Scale=0.82]
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+\usepackage{parskip}
+
+\graphicspath{{../}}
+
+\definecolor{codebg}{RGB}{245,245,245}
+\definecolor{codeframe}{RGB}{200,200,200}
+\definecolor{cmtcolor}{RGB}{110,110,110}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    backgroundcolor=\color{codebg},
+    commentstyle=\itshape\color{cmtcolor},
+    frame=single,
+    rulecolor=\color{codeframe},
+    framesep=4pt,
+    breaklines=true,
+    breakatwhitespace=false,
+    columns=fullflexible,
+    keepspaces=true,
+    upquote=true,
+    showstringspaces=false,
+}
+
+\titleformat{\section}{\Large\bfseries}{}{0em}{}
+\titleformat{\subsection}{\large\bfseries}{}{0em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries}{}{0em}{}
+
+\setcounter{secnumdepth}{-1}
+
+\newcommand{\code}[1]{\lstinline[breaklines=true]|#1|}
+
+\newcommand{\fig}[3]{%
+    \begin{figure}[H]
+        \centering
+        \includegraphics[width=#2\linewidth,height=0.8\textheight,keepaspectratio]{#1}
+        \caption{#3}
+    \end{figure}}
+
+\newcommand{\placeholder}[1]{%
+    \begin{figure}[H]
+        \centering
+        \fbox{\begin{minipage}[c][3.2cm][c]{0.8\linewidth}
+            \centering\itshape Screenshot placeholder\\[4pt]#1
+        \end{minipage}}
+        \caption{#1}
+    \end{figure}}
+
+\title{\textbf{CS6008: Network Security}\\[0.3em]
+\Large Assignment 2: DNS Security}
+\author{Awez \& Mohana (23b1080 \& 23b1017)}
+\date{Fall 2026}
+
+\begin{document}
+\sloppy
+\pagestyle{empty}
+
+\maketitle
+\thispagestyle{empty}
+\tableofcontents
+\clearpage
+
+% ============================================================
+\section{Phase 1: Building the DNS Hierarchy}
+% ============================================================
+
+We built a three-tier DNS hierarchy in Docker containers. There are three
+subnets: the client subnet (\code{172.16.1.0/24}), the resolver subnet
+(\code{172.16.2.0/24}), and the authoritative subnet (\code{172.16.3.0/24}).
+Two routers are the only paths between them. \code{edge-router} joins the client
+and resolver subnets, and \code{core-router} joins the resolver and
+authoritative subnets. The routers forward with IP forwarding and no NAT, and
+every other node reaches off-subnet addresses through a static route to its
+router.
+
+\begin{itemize}[leftmargin=*]
+    \item \code{client} (172.16.1.10) and \code{webserver} (172.16.1.20) on the
+    client subnet.
+    \item \code{resolver} (172.16.2.10), a recursive resolver with DNSSEC
+    validation off, on the resolver subnet.
+    \item \code{root-ns} (172.16.3.10), \code{tld-ns} (172.16.3.20),
+    \code{domain-ns} (172.16.3.30) on the authoritative subnet. \code{root-ns}
+    delegates \code{com} to \code{tld-ns}, \code{tld-ns} delegates
+    \code{example.com} to \code{domain-ns}, and \code{domain-ns} serves A
+    records for \code{example.com} and \code{www.example.com} at 172.16.1.20.
+\end{itemize}
+
+\subsection{Deployment}
+We bring the stack up, set the \code{bridge-nf-call-iptables} flag to 0, and
+install the static routes on every node. The flag matters only on Docker
+Desktop, where bridged frames pass through the host's iptables and our no-NAT
+routed packets get dropped because their source IP looks foreign to the bridge
+they cross. On our rootless Linux there is no \code{br\_netfilter}, so this is
+not needed. We also override the client's \code{resolv.conf} to point at our
+resolver, since the default Docker resolver cannot resolve our private zone.
+
+\fig{phase1/media/working-setup-1.png}{0.9}{Bringing up the hierarchy: all
+twelve containers start, the bridge-netfilter flag is set to 0, and the static
+routes are installed on each node.}
+\fig{phase1/media/non-working-dns.png}{0.6}{Before the override, the client's
+default resolver (Docker's 127.0.0.11) cannot resolve \code{example.com} and
+returns SERVFAIL.}
+\fig{phase1/media/working-setup-2.png}{0.6}{The client's interfaces (eth0 at
+172.16.1.10) and its \code{resolv.conf} pointing at our resolver, 172.16.2.10.}
+
+\subsection{Resolution and fetch}
+From the client, \code{dig example.com} returns 172.16.1.20 and
+\code{curl http://example.com} returns the real page.
+
+\fig{phase1/media/working-setup-3.png}{0.85}{From the client,
+\code{dig example.com} returns 172.16.1.20, answered by the resolver at
+172.16.2.10.}
+\fig{phase1/media/working-setup-4.png}{0.8}{\code{curl http://example.com} and
+\code{http://www.example.com} both return the real page.}
+
+\subsection{Isolation check}
+A query sent straight to \code{root-ns} (172.16.3.10) from the client gets no
+answer. The authoritative subnet has no direct link to the client subnet, so
+the packet has nowhere to go. Only the two routers bridge subnets.
+
+\fig{phase1/media/contacting-tld.png}{0.9}{The isolation check: a direct query
+to root-ns (\code{dig @172.16.3.10}) fails with network unreachable, while the
+normal lookup and fetch through the resolver succeed.}
+
+\subsection{The referral chain on the wire}
+We captured one full resolution on \code{core-router}. The resolver walks the
+hierarchy iteratively:
+\begin{itemize}[leftmargin=*]
+    \item resolver to \code{root-ns} (172.16.3.10): asks for \code{.} and
+    \code{com}; root answers \code{. NS root-ns.} and a referral to \code{com}
+    with the \code{tld-ns} glue.
+    \item resolver to \code{tld-ns} (172.16.3.20): asks for \code{example.com};
+    tld answers a referral to \code{example.com} with the \code{domain-ns} glue.
+    \item resolver to \code{domain-ns} (172.16.3.30): asks for
+    \code{www.example.com}; domain answers \code{A 172.16.1.20}.
+\end{itemize}
+Every message is plaintext. The full query names, the transaction IDs and
+source ports, and the answers are all visible to anyone on the path.
+
+\fig{phase1/media/core-router-capture-1.png}{1.0}{Left: a capture on
+\code{core-router} of one full resolution, the queries to root, tld and domain
+and their replies. Right: the client's \code{www.example.com} lookup that
+triggered it, answered as 172.16.1.20.}
+\fig{phase1/media/core-router-capture-2.png}{1.0}{Writing the referral chain to
+a pcap on \code{core-router} and reading it back, next to the client's lookup.}
+
+\subsection{How the query reaches root-ns}
+The resolver has a static route \code{172.16.3.0/24 via 172.16.2.3}, so any
+query to a \code{172.16.3.x} address is sent to \code{core-router}
+(172.16.2.3), which forwards it into the authoritative subnet with no NAT.
+
+\fig{phase1/media/ip-route.png}{0.85}{The resolver's routing table: the
+authoritative subnet 172.16.3.0/24 is reached via \code{core-router} at
+172.16.2.3.}
+
+\subsection{What a node on the path could do}
+A node on the resolver's path sees every query name, every transaction ID, and
+every answer. Nothing is authenticated or encrypted, so it can read every query
+and forge or modify any response. We do exactly this in Phase 2.
+
+\clearpage
+% ============================================================
+\section{Phase 2: On-Path Response Forgery}
+% ============================================================
+
+We placed an attacker (172.16.2.100) on the resolver subnet and added a route
+on \code{core-router} that diverts the resolver's inbound replies through it.
+The attacker runs a C interceptor (\code{attacker/spoof.c}, built with libpcap)
+that relays all DNS unchanged except for \code{example.com}, whose A record it
+rewrites to point at \code{rogue-web} (172.16.1.30).
+
+\subsection{Verify (forging off)}
+With forging disabled the interceptor relays transparently. The client still
+resolves \code{example.com} to 172.16.1.20 and fetches the real page.
+
+\fig{phase2/media/verify.png}{0.8}{Transparent relay (forging off): the client
+resolves \code{example.com} and \code{www.example.com} to 172.16.1.20 and
+fetches the real page.}
+
+\subsection{Attack}
+With forging on, we flush the resolver and look up \code{example.com} from the
+client. It now resolves to 172.16.1.30 and \code{curl} returns the rogue page,
+while \code{www.example.com} still resolves to 172.16.1.20.
+
+\fig{phase2/media/interception_and_injection.png}{0.9}{The interceptor reading
+the genuine reply and injecting the forged A record for \code{example.com}.}
+\fig{phase2/media/attack.png}{0.85}{With forging on, \code{example.com} resolves
+to 172.16.1.30 and \code{curl} returns the rogue (PWNED) page, while
+\code{www.example.com} still resolves to 172.16.1.20.}
+
+\subsection{Why it works}
+\begin{itemize}[leftmargin=*]
+    \item Plain DNS has no authentication. The resolver does not check who sent
+    a response or whether it was changed, and everything is in plaintext.
+    \item Our on-path position is the whole advantage. We see the genuine reply,
+    so we have the transaction ID, the source port, and the question. An
+    off-path attacker would have to blindly guess all of those.
+    \item The relay leaves other names alone because \code{match_target()} in
+    \code{attacker/spoof.c} only rewrites when the question name is exactly
+    \code{example.com}. Everything else is forwarded byte for byte, which is why
+    \code{www.example.com} still resolves normally.
+\end{itemize}
+
+\clearpage
+% ============================================================
+\section{Phase 3: DNSSEC Chain of Trust}
+% ============================================================
+
+We signed the hierarchy and turned on validation, then re-ran the Phase 2
+attack unchanged. Each authoritative server signs its own zone: \code{root-ns}
+signs \code{.}, \code{tld-ns} signs \code{com}, \code{domain-ns} signs
+\code{example.com}. Each parent publishes the child's DS record (\code{com}'s DS
+in the root, \code{example.com}'s DS in \code{com}), which gives an unbroken
+chain from the root key down to \code{example.com}. On the resolver we install
+our root KSK as the only trust anchor and enable validation. The attacker and
+its Phase 2 binary are left unchanged.
+
+We sign with \code{dnssec-keygen} and \code{dnssec-signzone}. The script
+\code{scripts/sign_zones.sh} does the whole flow: it signs each zone, chains the
+DS into the parent, and writes the fresh root KSK into the resolver's trust
+anchor.
+
+\subsection{Verify (healthy chain)}
+Before attacking, a \code{dig +dnssec example.com} answer carries the \code{ad}
+(authenticated data) flag and a valid RRSIG, and \code{delv} with our root key
+as the trust anchor validates the full chain.
+
+\fig{phase3/media/validated_with_no_interceptor.png}{0.9}{A healthy signed
+hierarchy: the answer carries the \code{ad} flag and a valid RRSIG, and
+\code{delv} fully validates the chain against our root anchor.}
+
+\subsection{Attack}
+We flush the cache and run the Phase 2 attack again.
+
+\fig{phase3/media/intercept_servfail.png}{0.85}{With the forged answer, the
+validating resolver returns SERVFAIL and the client gets nothing.}
+
+\subsection{Answers}
+\begin{itemize}[leftmargin=*]
+    \item On the forged response the resolver returns SERVFAIL and the client's
+    fetch fails. This is unlike Phase 2, where the forged answer was accepted
+    and the client got the rogue page.
+    \item This is because the resolver now validates the answer's RRSIG against
+    the DNSKEY, chained via DS up to our root KSK trust anchor. The attacker
+    rewrote the A record but cannot produce a matching RRSIG (it has no private
+    key), so the signature check fails and the resolver refuses the answer.
+    \item On the wire the attacker can still read everything, since the records
+    are still in plaintext. DNSSEC gives integrity, not confidentiality. It
+    stops tampering, not reading.
+    \item No private key belongs in the repository, and there is none in ours.
+    The key files are regenerated by \code{scripts/sign_zones.sh}.
+    \item We sign with ECDSAP256SHA256 (algorithm 13). The keys and signatures
+    are small, so responses stay small (less fragmentation and less
+    amplification) and signing and verifying are fast. The one downside is that
+    it is newer than RSA, so a few very old validators might not know algorithm
+    13 and would treat the zone as unsigned rather than reject it. RSASHA256 is
+    the alternative: supported everywhere, but with much larger keys and
+    signatures.
+\end{itemize}
+
+\clearpage
+% ============================================================
+\section{Phase 4: Signature Stripping \& Downgrade}
+% ============================================================
+
+We reuse the Phase 3 signed hierarchy and validating resolver, unchanged, and
+give the interceptor a \code{strip} mode. For \code{example.com} it drops the
+DNSSEC records from the answer and injects a forged A pointing at
+\code{rogue-web}. In \code{attacker/spoof.c}, \code{strip_example()} keeps only
+the first A, forges it, and truncates the message so the RRSIG and DNSKEY are
+gone, then fixes the IP and UDP checksums and lengths. \code{match_target()}
+only matches \code{example.com} with type A, so other names relay untouched.
+
+\subsection{Verify}
+Before stripping, the client still resolves \code{example.com} as an
+authenticated answer.
+
+\fig{phase4/media/verify.png}{0.85}{Before stripping, the client still resolves
+\code{example.com} as an authenticated answer.}
+
+\subsection{Run A: full chain}
+\code{com} publishes \code{example.com}'s DS. We strip on the wire and inject
+the forged A.
+
+\fig{phase4/runA.png}{0.9}{Run A (DS present): the resolver returns SERVFAIL,
+and \code{www.example.com} still validates with the \code{ad} flag.}
+
+\subsection{Run B: no DS}
+\code{example.com} stays signed, but \code{com} publishes no DS for it.
+
+\fig{phase4/media/runB.png}{0.9}{Run B (no DS): the resolver accepts the forged
+A, the client gets 172.16.1.30, and there is no \code{ad} flag.}
+
+\subsection{Answers}
+\begin{itemize}[leftmargin=*]
+    \item Run A: stripping the signatures (even the DS on the wire) does not
+    work. \code{com} sends a signed DS for \code{example.com}, which chains up
+    to the root, so the resolver has proof that \code{example.com} should be
+    signed. A missing RRSIG then looks like an attack, and the resolver returns
+    SERVFAIL. Stripping the DS from one reply does nothing either, since the
+    resolver just fetches it again from \code{com}, where it is still signed.
+    \item Run B: the single change is that \code{com} does not publish a DS for
+    \code{example.com} (the operator signed the child but never gave the DS to
+    the parent). Now the resolver has no proof that \code{example.com} is
+    secure, so it treats it as an insecure delegation, ignores the signatures,
+    and accepts the forged A. The client gets 172.16.1.30.
+    \item Downgrade resistance comes entirely from the signed DS in the parent.
+    The operator mistake that forfeits it is signing the child zone but never
+    publishing its DS in the parent. With no secure link into the child, a
+    resolver treats it as unsigned.
+\end{itemize}
+
+\clearpage
+% ============================================================
+\section{Phase 5: Zone Walking}
+% ============================================================
+
+We reuse the Phase 3 signed, validating deployment. \code{example.com} has five
+unadvertised internal names (\code{mail}, \code{dev}, \code{vpn}, \code{git},
+\code{backup}) on top of the apex, \code{www} and \code{domain-ns}. We run a C
+zone-walker, \code{attacker/walk.c}, which builds a \code{<name> NSEC} query,
+injects it with \code{pcap_inject}, captures the reply, and reads the NSEC
+\code{next} owner name from the answer. Following that chain from the apex
+recovers every name, with no AXFR and no wordlist. We then switch denial of
+existence to NSEC3 and show the same walk recovers nothing.
+
+\subsection{Verify}
+A name that does not exist still gets an authenticated denial.
+
+\placeholder{A nonexistent name still gets an authenticated denial (NXDOMAIN
+with the \code{ad} flag).}
+
+\subsection{Attack}
+Starting from the apex, the walker follows the NSEC chain and recovers every
+name. After switching to NSEC3, the same walk is blocked.
+
+\placeholder{The NSEC walk recovering all names of \code{example.com} from the
+apex.}
+\placeholder{After switching to NSEC3, the same walk is blocked and recovers no
+names.}
+
+\subsection{Answers}
+\begin{itemize}[leftmargin=*]
+    \item Recovered names, in NSEC order from the apex: \code{example.com},
+    \code{backup.example.com}, \code{dev.example.com},
+    \code{domain-ns.example.com}, \code{git.example.com}, \code{mail.example.com},
+    \code{vpn.example.com}, \code{www.example.com}.
+    \item Steps: query \code{example.com NSEC}, read the \code{next} field, query
+    that name's NSEC, read its \code{next}, and repeat until \code{next} wraps
+    back to the apex. That is one query per name, 8 queries here, within
+    names+2.
+    \item NSEC made the walk possible. Authenticated denial is signed ahead of
+    time, before anyone knows which name will be asked, so it cannot be about
+    the queried name itself. It has to point at the real names on either side of
+    the gap. An NSEC record says ``between name X and the next name Y there is
+    nothing'', where X and Y are real owner names, and chaining those gaps
+    enumerates the whole zone.
+    \item Plain unsigned DNS does not leak this. It answers a nonexistent name
+    with a bare NXDOMAIN that names no neighbour, so there is nothing to follow.
+    \item We close it with NSEC3, which signs denial over the hashes of the
+    names instead of the names. The chain then reveals only hashes, so the
+    walker recovers nothing, while a nonexistent name still gets an
+    authenticated denial. The trade-off is that the hashes can still be
+    dictionary or brute-force cracked offline, so NSEC3 raises the cost rather
+    than fully hiding the names.
+\end{itemize}
+
+\clearpage
+% ============================================================
+\section{Phase 6: Last-Mile Response Forgery}
+% ============================================================
+
+We reuse the Phase 3 signed, validating deployment, upstream untouched, and move
+the attacker to 172.16.1.100 on the client subnet. The resolver still validates
+DNSSEC, but the resolver to client link carries no proof of it, so we forge the
+reply there. The diversion is now a route on \code{edge-router} that sends the
+client-bound replies through the attacker. There is no ARP spoofing and the
+client's own configuration is untouched. The attacker runs the Phase 2
+interceptor in forge mode, aimed at the client.
+
+We run two clients: Client A is an ordinary stub (the OS resolver and curl), and
+Client B validates locally with \code{delv}, holding the root key as its own
+trust anchor.
+
+\subsection{Verify}
+Relaying transparently, the client still resolves \code{example.com} and fetches
+the real page.
+
+\placeholder{Transparent relay on the last mile: the client still resolves
+\code{example.com} to 172.16.1.20 and fetches the real page.}
+
+\subsection{Attack}
+With forging on, we fetch the site from both clients.
+
+\placeholder{Client A (stub): \code{example.com} resolves to 172.16.1.30 and
+curl returns the rogue page.}
+\placeholder{Client B (validating): \code{delv} reports ``RRSIG failed to
+verify'' and refuses the forged answer.}
+
+\subsection{Answers}
+\begin{itemize}[leftmargin=*]
+    \item Client A lands on the rogue page: \code{example.com} resolves to
+    172.16.1.30 and curl returns the defacement. Client B refuses it: \code{delv}
+    reports ``RRSIG failed to verify'' and resolution fails, because we rewrote
+    the A but left its RRSIG, so the signature no longer matches.
+    \item DNSSEC validates upstream but does not stop this because validation
+    and trust happen in different places. The resolver is where signatures are
+    checked, and the stub is where the answer is trusted. Between them runs
+    plain, unsigned DNS, and the stub trusts whatever looks like it came from
+    its resolver. We forge on that link, after validation, so there is no
+    signature left to check and the stub does not look for one.
+    \item The \code{ad} (authenticated data) flag is what tells a stub its answer
+    was validated. It is just a header bit, not a signature, so an on-path
+    attacker can set or keep it at will. Our forged reply still carries
+    \code{ad}, which gives a false sense of security.
+    \item Client B does not trust the bit. It fetches the DNSSEC records and
+    verifies the RRSIG itself against its own root anchor, so a rewritten A with
+    a stale signature fails and the forgery is caught. The real fix is to
+    authenticate the last mile itself, which is Phase 7.
+\end{itemize}
+
+\clearpage
+% ============================================================
+\section{Phase 7: Encrypting the Last Mile (DoT)}
+% ============================================================
+
+We reuse the Phase 6 deployment and add an encrypted, authenticated client to
+resolver link with DoT (DNS over TLS, TCP 853). \code{scripts/make_certs.sh}
+makes a private CA and issues the resolver a certificate with the subject
+alternative name \code{resolver.cs6008.local} and no IP SAN. The resolver serves
+DoT on 853 with that certificate and still validates DNSSEC upstream. The client
+reaches the resolver by name only (through compose \code{extra_hosts}) and
+trusts the private CA, so it validates the certificate against the hostname.
+
+We model two client profiles with \code{dig}: a refuse-cleartext client that
+only uses DoT, and a permit-cleartext client that falls back to plain DNS if DoT
+fails.
+
+\subsection{Verify}
+The client resolves over DoT with the certificate validating cleanly, upstream
+DNSSEC still holds, and a capture on \code{edge-router} shows no cleartext DNS
+for the lookup, only TCP 853.
+
+\placeholder{Clean DoT resolution: the real answer with the \code{ad} flag, and
+a capture showing only TCP 853 (no cleartext port 53).}
+
+\subsection{Attack}
+We mount three attempts, each against both clients.
+
+\placeholder{Attempt (ii), rogue certificate: the strict client rejects it, a
+non-validating client accepts it and gets 172.16.1.30.}
+\placeholder{Attempt (iii), deny the transport: the strict client times out, the
+permit client falls back to cleartext and is forged to 172.16.1.30.}
+
+\subsection{Answers}
+Does each attempt land on the rogue page?
+
+\begin{center}
+\begin{tabular}{l c c}
+\textbf{Attempt} & \textbf{refuse-cleartext} & \textbf{permit-cleartext} \\
+\hline
+(i) alter answer in transit & no & no \\
+(ii) rogue certificate & no & yes \\
+(iii) deny the transport & no & yes \\
+\end{tabular}
+\end{center}
+
+\begin{itemize}[leftmargin=*]
+    \item (i) fails for both. TLS gives integrity, so the answer cannot be
+    changed in flight. Tampering just breaks the record, and the real
+    172.16.1.20 gets through.
+    \item For (ii) and (iii) the refuse-cleartext client fails both. A rogue
+    certificate fails CA and hostname validation, and a blocked transport leaves
+    it with no answer at all.
+    \item For (ii) and (iii) the permit-cleartext client lands both. It
+    validates the certificate too, but when TLS fails it falls back to plain
+    DNS, where the on-path attacker forges the reply to 172.16.1.30. So the
+    weakness is never the crypto, it is the cleartext fallback.
+    \item We deployed DoT. Its drawback against DoH is that a dedicated port
+    (853) is easy to spot and block, which is exactly attempt (iii). DoH hides
+    inside normal HTTPS on 443, so it is far harder to single out and block, at
+    the cost of more complexity and weaker operator visibility.
+    \item An encrypted, authenticated last mile still does not protect anything
+    once an opportunistic client falls back to cleartext, nor the metadata an
+    on-path observer still sees (that you queried, when, and how much), nor
+    against a malicious resolver itself (TLS authenticates the channel, not the
+    honesty of the answer, and only client-side DNSSEC validation catches that),
+    nor anything downstream of the resolver.
+\end{itemize}
+
+\clearpage
+% ============================================================
+\section*{Appendix: Generative AI Usage}
+\addcontentsline{toc}{section}{Appendix: Generative AI Usage}
+% ============================================================
+
+We used Claude (Anthropic, via Claude Code) during this assignment, for
+conceptual help and for building and debugging the attack tools and configs.
+This appendix summarizes the prompts by phase.
+
+\subsection*{Phase 2}
+\begin{itemize}[leftmargin=*]
+    \item Building the libpcap interceptor step by step: opening the interface,
+    the capture loop, and rewriting the Ethernet header to relay to the
+    resolver.
+    \item Debugging why the resolver looped at the root: the relayed packets had
+    an offloaded (invalid) UDP checksum, so the kernel dropped them. Fix was to
+    recompute the checksum before injecting.
+    \item Deciding to divert only the reply path, and why \code{ip_forward=0}
+    on the attacker avoids a genuine copy racing our forged one.
+\end{itemize}
+
+\subsection*{Phase 3}
+\begin{itemize}[leftmargin=*]
+    \item Conceptual walkthrough of KSK vs ZSK, DNSKEY, DS, and the chain of
+    trust.
+    \item Writing \code{sign_zones.sh} to sign the zones, chain the DS, and
+    write the resolver trust anchor, including a bug where only part of the
+    ECDSA key (which is split across whitespace in the key file) was being
+    extracted.
+\end{itemize}
+
+\subsection*{Phase 4}
+\begin{itemize}[leftmargin=*]
+    \item Adding the strip mode to the interceptor (dropping DNSSEC records and
+    recomputing IP and UDP lengths and checksums).
+    \item The Run A versus Run B distinction, and why only the missing-DS case
+    reopens the attack.
+\end{itemize}
+
+\subsection*{Phase 5}
+\begin{itemize}[leftmargin=*]
+    \item Writing the C/libpcap NSEC zone-walker: encoding the query name,
+    following the NSEC chain, and a trailing-dot bug in the name encoder.
+    \item Why NSEC leaks the zone contents and NSEC3 does not.
+\end{itemize}
+
+\subsection*{Phase 6}
+\begin{itemize}[leftmargin=*]
+    \item Relocating the attacker to the client subnet and parameterizing the
+    interceptor's victim IP.
+    \item Setting up Client B (\code{delv} with our root anchor) to show local
+    validation catches the forgery.
+\end{itemize}
+
+\subsection*{Phase 7}
+\begin{itemize}[leftmargin=*]
+    \item Standing up the private CA and the resolver's DoT certificate, and the
+    BIND \code{tls} and \code{listen-on port 853 tls} configuration.
+    \item Reasoning through the three attempts against the two client profiles
+    and why the cleartext fallback is the only thing that lands.
+\end{itemize}
+
+\end{document}

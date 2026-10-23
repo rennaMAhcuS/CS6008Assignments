@@ -1,6 +1,3 @@
-/* NSEC zone-walker. Queries an authoritative server for <name> NSEC over
- * libpcap (raw inject + capture) and follows the NSEC next-name chain to
- * recover every name in the zone. Blocked by NSEC3 (hashed denial). */
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <net/if_arp.h>
@@ -88,7 +85,6 @@ static void udp_cksum(struct iphdr* ip, struct udphdr* udp) {
     if (udp->check == 0) udp->check = 0xffff;
 }
 
-/* "mail.example.com" -> length-prefixed labels; returns bytes written. */
 static int encode_name(unsigned char* out, const char* name) {
     int w = 0, start = 0, i = 0;
     for (;; i++) {
@@ -107,8 +103,6 @@ static int encode_name(unsigned char* out, const char* name) {
     return w;
 }
 
-/* decode a (possibly compressed) name at msg+off into out; returns the offset
- * just past the name in the wire (following only the first pointer). */
 static int decode_name(const unsigned char* msg, int off, char* out) {
     int o = 0, after = -1;
     for (;;) {
@@ -129,8 +123,6 @@ static int decode_name(const unsigned char* msg, int off, char* out) {
     return after < 0 ? off : after;
 }
 
-/* send <name> NSEC to server, capture the reply, return next owner name in
- * `next` (empty if no NSEC in the answer). Returns 0 on success. */
 static int query_nsec(pcap_t* h, uint32_t server, const char* name,
                       char* next) {
     unsigned char buf[1500];
@@ -145,13 +137,13 @@ static int query_nsec(pcap_t* h, uint32_t server, const char* name,
     uint16_t id = rand() & 0xffff;
     uint16_t sport = 20000 + (rand() % 20000);
     dns[0] = id >> 8; dns[1] = id & 0xff;
-    dns[2] = 0; dns[3] = 0;          /* flags: plain query */
-    dns[4] = 0; dns[5] = 1;          /* QDCOUNT = 1 */
+    dns[2] = 0; dns[3] = 0;
+    dns[4] = 0; dns[5] = 1;
     dns[6] = dns[7] = dns[8] = dns[9] = dns[10] = dns[11] = 0;
     int qn = encode_name(dns + 12, name);
     unsigned char* q = dns + 12 + qn;
-    q[0] = 0; q[1] = 47;             /* QTYPE = NSEC */
-    q[2] = 0; q[3] = 1;              /* QCLASS = IN */
+    q[0] = 0; q[1] = 47;
+    q[2] = 0; q[3] = 1;
     int dns_len = 12 + qn + 4;
 
     udp->source = htons(sport);
@@ -177,25 +169,25 @@ static int query_nsec(pcap_t* h, uint32_t server, const char* name,
             int rihl = (rip[0] & 0x0f) * 4;
             const unsigned char* rudp = rip + rihl;
             if (rip[9] != IPPROTO_UDP) continue;
-            if ((rudp[0] << 8 | rudp[1]) != 53) continue;      /* src port */
-            const unsigned char* m = rudp + 8;                 /* dns */
-            if ((m[0] << 8 | m[1]) != id) continue;            /* our id */
+            if ((rudp[0] << 8 | rudp[1]) != 53) continue;
+            const unsigned char* m = rudp + 8;
+            if ((m[0] << 8 | m[1]) != id) continue;
             int an = (m[6] << 8) | m[7];
             char tmp[256];
             int off = decode_name(m, 12, tmp);
-            off += 4;                                          /* qtype/class */
+            off += 4;
             for (int i = 0; i < an; i++) {
                 off = decode_name(m, off, tmp);
                 int type = (m[off] << 8) | m[off + 1];
                 int rdlen = (m[off + 8] << 8) | m[off + 9];
                 int rdata = off + 10;
-                if (type == 47) {                              /* NSEC */
+                if (type == 47) {
                     decode_name(m, rdata, next);
                     return 0;
                 }
                 off = rdata + rdlen;
             }
-            next[0] = 0;                                        /* no NSEC */
+            next[0] = 0;
             return 0;
         }
     }
@@ -238,7 +230,7 @@ int main(int argc, char** argv) {
         if (strcasecmp(next, cur) == 0) break;
         char apex[256];
         snprintf(apex, sizeof apex, "%s.", zone);
-        if (strcasecmp(next, apex) == 0) break;                /* wrapped */
+        if (strcasecmp(next, apex) == 0) break;
         printf("  %s\n", next);
         strcpy(cur, next);
     }
