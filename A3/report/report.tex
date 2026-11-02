@@ -1,0 +1,484 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{mathpazo}
+\usepackage{fontspec}
+\setmonofont{JetBrainsMonoNerdFontMono-}[
+    Path=/home/awez/.local/share/fonts/,
+    Extension=.ttf,
+    UprightFont=*Regular,
+    ItalicFont=*Italic,
+    BoldFont=*Bold,
+    BoldItalicFont=*BoldItalic,
+    Scale=0.82]
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+\usepackage{parskip}
+
+\graphicspath{{assets/}{./}}
+
+\definecolor{codebg}{RGB}{245,245,245}
+\definecolor{codeframe}{RGB}{200,200,200}
+\definecolor{cmtcolor}{RGB}{110,110,110}
+\definecolor{kwcolor}{RGB}{20,86,199}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    backgroundcolor=\color{codebg},
+    commentstyle=\itshape\color{cmtcolor},
+    keywordstyle=\color{kwcolor},
+    frame=single,
+    rulecolor=\color{codeframe},
+    framesep=4pt,
+    breaklines=true,
+    breakatwhitespace=false,
+    columns=fullflexible,
+    keepspaces=true,
+    upquote=true,
+    showstringspaces=false,
+}
+
+\titleformat{\section}{\Large\bfseries}{}{0em}{}
+\titleformat{\subsection}{\large\bfseries}{}{0em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries}{}{0em}{}
+
+\setcounter{secnumdepth}{-1}
+
+\newcommand{\code}[1]{\lstinline[breaklines=true]|#1|}
+
+\newcommand{\fig}[3]{%
+    \begin{figure}[H]
+        \centering
+        \includegraphics[width=#2\linewidth,height=0.82\textheight,keepaspectratio]{#1}
+        \caption{#3}
+    \end{figure}}
+
+\title{\textbf{CS6008: Network Security}\\[0.3em]
+\Large Assignment 3: Breaking the Ratchet}
+\author{Awez \& Mohana (23b1080 \& 23b1017)}
+\date{Fall 2026}
+
+\begin{document}
+\sloppy
+\pagestyle{empty}
+
+\maketitle
+\thispagestyle{empty}
+\tableofcontents
+\clearpage
+
+% ============================================================
+\section{What we were looking at}
+% ============================================================
+
+The lab is a Signal-style messenger. An X3DH handshake seeds a Double Ratchet
+session, and an untrusted server relays opaque frames between clients. We
+studied it from three sides and cross-checked every claim against the running
+containers:
+
+\begin{itemize}[leftmargin=*]
+    \item the plaintext JSON on the wire, described in \code{protocol.md};
+    \item the client's runtime logs (the \code{sent ->} / \code{recv <-} lines
+    and the X3DH messages);
+    \item the state each client persists to \code{/state/as3_*.json} in the
+    \code{as3state} volume, which we read straight out of the Docker volume.
+\end{itemize}
+
+We then wrote three proof-of-concept attacks in C/C++ and ran them against the
+lab. Everything we call ``observed'' below was reproduced on the live system.
+Before each attack we did a \code{docker compose down -v}, which clears the
+server's in-memory state and wipes the client volume, as the brief asks. Build
+and run notes for all three are in \code{attacks/README.md}.
+
+Here is the short version of what we found:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Attack 0.} The receiver does work driven by the unauthenticated
+    header counter \code{n} before it checks the AEAD tag, and the lab does not
+    enforce the spec's skip limit. One tiny frame can freeze or OOM a client.
+    \item \textbf{Attack 1.} \code{fetch_bundle} is unauthenticated and burns a
+    one-time prekey per call, and the server refuses the whole bundle once the
+    prekeys run out. A short loop locks everyone out of starting a session with
+    an offline user.
+    \item \textbf{Attack 2.} The client never verifies the identity key it
+    fetches (and does not even check the signed-prekey signature), so a
+    malicious server can hand Alice its own keys and read her messages.
+\end{itemize}
+
+% ============================================================
+\section{Part 1: The Double Ratchet state transitions}
+% ============================================================
+
+Our hand-drawn diagram is submitted as \code{state_diagram}. Figure~\ref{fig:sd}
+is the same trace typeset, so the discussion here has something to point at. We
+follow the required sequence: A1, A2 from Alice, then B1, B2 from Bob, then A3
+from Alice, then B3 from Bob. Alice initiates, so after X3DH her root key is
+\code{RK0 = SK} and Bob's signed prekey \code{SPK_B} is his first ratchet key.
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{A1} triggers Bob's first DH ratchet. Alice's sender-init
+    already advanced the root chain once (\code{RK0} to \code{RK1}, giving
+    sending chain \code{CK_A0}). A1 carries \code{DH_A0} and the \code{init}
+    block. On receipt Bob runs \code{x3dh_respond}, ratchets
+    (\code{RK1,CK_A0 = KDF_RK(RK0, DH(SPK_B, DH_A0))}), immediately makes
+    \code{DH_B0} with a sending chain (\code{RK2,CK_B0}), and decrypts with
+    \code{MK_A1 = KDF_CK(CK_A0)}.
+    \item \textbf{A2} reuses \code{DH_A0}, so it is only a symmetric step:
+    \code{MK_A2 = KDF_CK(CK_A1)}. The root key does not move.
+    \item \textbf{B1} is Bob's reply under \code{DH_B0} (the key he made during
+    A1): \code{MK_B1}. Receiving it, Alice ratchets to \code{RK2} and pre-derives
+    her next sending chain (\code{RK3,CK_A0'}) with a new \code{DH_A1}.
+    \item \textbf{B2} reuses \code{DH_B0}: a symmetric step, \code{MK_B2}.
+    \item \textbf{A3} goes out under Alice's new \code{DH_A1}: \code{MK_A3}, with
+    \code{pn=2} because her previous chain had two messages. Bob ratchets to
+    \code{RK3} and pre-derives \code{RK4,CK_B0'} with \code{DH_B1}.
+    \item \textbf{B3} goes out under Bob's new \code{DH_B1}: \code{MK_B3},
+    \code{pn=2}.
+\end{itemize}
+
+The point the diagram makes is that each party's sending chain is the other
+party's receiving chain: \code{CK_A0} (A1, A2) is what Bob receives on,
+\code{CK_B0} (B1, B2) is what Alice receives on, and so on. A DH ratchet does
+two \code{KDF_RK} steps, one for the receiving chain off the peer's new key and
+one for a fresh sending chain. Our logs match this exactly, for example
+\code{sent -> bob (dh=...365dea74, n=0, pn=0)} then \code{(dh=...365dea74, n=1,
+pn=0)} for A1 and A2 (same \code{dh}, so a symmetric step).
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth,height=0.82\textheight,keepaspectratio]{state_diagram.png}
+    \caption{State transitions for the required sequence. This is a typeset copy
+    of the hand-drawn submission.}
+    \label{fig:sd}
+\end{figure}
+
+% ============================================================
+\section{Attack 0: Counter inflation and resource exhaustion}
+% ============================================================
+
+\subsection{A. How the message number is processed}
+
+The ratchet header is three plaintext integers in the frame JSON: \code{dh} (the
+sender's ratchet public key), \code{pn} (the length of the sender's previous
+sending chain) and \code{n} (this message's number). The server does not
+authenticate them; the only integrity on the header is the AEAD tag, which binds
+the serialized header as associated data.
+
+The receive path is the one in \code{protocol.md}, and the binary behaves the
+same way:
+
+\begin{lstlisting}[language=Python]
+def ratchet_decrypt(st, header, ct):
+    mk = try_skipped_keys(st, header)          # out-of-order cache (miss here)
+    if mk is None:
+        if header["dh"] != st.DHr:
+            skip_message_keys(st, header["pn"]) # finish the old recv chain
+            dh_ratchet(st, header)
+        skip_message_keys(st, header["n"])      # work is driven by n
+        mk, st.CKr = kdf_ck(st.CKr)
+    return aead_decrypt(mk, ct, st.AD + serialize(header))   # auth is LAST
+\end{lstlisting}
+
+\code{skip_message_keys} walks from \code{st.Nr} up to the attacker's \code{n},
+deriving a message key (two HMAC-SHA256 operations) and storing it for every
+index, and it does this before the AEAD tag is ever checked. So \code{n} (and
+\code{pn}) decide how much CPU and memory the receiver spends per frame, on data
+that has not been authenticated yet.
+
+\subsection{B. The attack, and what changing the field does}
+
+Changing \code{n} does break the tag, so the frame fails to decrypt in the end.
+But by then the skip loop has already run. Two things we observed turn this into
+a real denial of service:
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{The spec's \code{MAX_SKIP = 1000} cap is not enforced.} We
+    injected single frames with \code{n} of 1001, 2000, 500000 and 8000000. All
+    of them were processed all the way to
+    \code{DECRYPT FAIL ... AEAD authentication failed}, so the receiver really
+    did skip millions of keys. A correct client rejects \code{n - Nr > MAX_SKIP}
+    cheaply, before doing any of that work.
+    \item \textbf{Failure rolls back, so nothing accumulates, but the transient
+    peak is the weapon.} After a failed forged frame the persisted session still
+    shows \code{Skipped = 0} and \code{Nr} unchanged. The damage is the memory
+    and CPU spent while one frame is being processed, which is enough to
+    OOM-kill the client.
+\end{itemize}
+
+There are two ways to deliver the frame:
+
+\begin{itemize}[leftmargin=*]
+    \item The on-path MITM from the brief: Mallory sits between the server and
+    Bob and rewrites \code{n} on frames in flight. \code{attack0.cpp} is this
+    relay. It learns Bob's current \code{dh} from one real frame, then answers
+    Bob's polls with forged high-\code{n} frames on the same chain.
+    \item The ordinary \code{send} path: the server rejects a \code{send} whose
+    \code{from} does not match the connection's registered user
+    (\code{"bad sender"}), but \code{register} is not authenticated, so an
+    attacker just registers the victim's peer name and sends forged frames into
+    the victim's mailbox (we saw \code{register-as-alice -> ok}).
+\end{itemize}
+
+\subsection{C. Impact we measured}
+
+Our build machine blocks inbound listeners, so we measured with the equivalent
+no-listener driver: register an \code{alice} impostor, inject one forged frame
+with gap \code{n}, bring Bob online, and sample \code{docker stats}. Peak memory
+and processing time both grow linearly in \code{n} (about 270 bytes and 1.5
+microseconds of CPU per skipped key):
+
+\begin{center}
+\begin{tabular}{rrr}
+\textbf{gap n} & \textbf{peak client RAM} & \textbf{processing time}\\
+\hline
+250,000 & 85 MiB & about 1 s\\
+1,000,000 & 288 MiB & about 1 s\\
+4,000,000 & 1.1 GiB & about 6 s\\
+8,000,000 & 2.2 GiB & about 11 s\\
+16,000,000 & 4.3 GiB & about 23 s\\
+\end{tabular}
+\end{center}
+
+A single frame of about 100 bytes with \code{n = 8000000} drove Bob's client
+from a 7.6 MiB baseline to a 2.2 GiB peak and froze it for 11 seconds. The
+attacker's cost is one packet. Extrapolating, around 50 million OOM-kills a
+typical client.
+
+\fig{attack0_impact.png}{0.95}{One forged frame: victim peak memory and
+processing time against the forged counter gap.}
+
+\subsection{D. Fix}
+
+Authenticate before you allocate, and bound the work. Enforce the cap on the gap
+(reject cheaply) and also cap the total skipped keys held for the session:
+
+\begin{lstlisting}[language=Python]
+MAX_SKIP       = 1000     # keys skipped in one step
+MAX_SKIP_TOTAL = 2000     # keys cached across the whole session
+
+def skip_message_keys(st, until):
+    if until < st.Nr:
+        return
+    if until - st.Nr > MAX_SKIP:                      # cheap drop, no work
+        raise Error("too many skipped messages")
+    if len(st.skipped) + (until - st.Nr) > MAX_SKIP_TOTAL:
+        raise Error("skipped-key store full")         # cheap drop, no work
+    if st.CKr is None:
+        return
+    while st.Nr < until:
+        mk, st.CKr = kdf_ck(st.CKr)
+        st.skipped[(st.DHr, st.Nr)] = mk
+        st.Nr += 1
+\end{lstlisting}
+
+The same guard has to cover the \code{pn} skip during a DH ratchet. With both
+bounds a forged header costs at most \code{MAX_SKIP} work and is then dropped by
+the tag check with no lasting change to the session.
+
+% ============================================================
+\section{Attack 1: Prekey Pogo}
+% ============================================================
+
+\subsection{A. The prekey lifecycle}
+
+One-time prekeys (OPKs) are made and published by the owner (five by default).
+Unlike the identity key and the signed prekey, each OPK is meant to be used once,
+for a single new session. We confirmed the following on the live server:
+
+\begin{itemize}[leftmargin=*]
+    \item An OPK is consumed at \code{fetch_bundle}, not when a session is
+    actually set up. Every fetch returns a distinct \code{opk_id} and drops the
+    \code{count} (we watched it go 4, 3, 2, 1, 0). The caller never has to start
+    X3DH.
+    \item \code{fetch_bundle} is unauthenticated and not rate-limited. A client
+    that never even registered drained all of Bob's OPKs.
+    \item When the stock is empty the server refuses the whole bundle:
+    \code{{"type":"err","err":"no one-time prekeys available for bob"}}. It does
+    not fall back to an OPK-less bundle.
+    \item Replenishing appends. Re-publishing adds OPKs to the set (we saw Bob's
+    total go from 4 to 9), and it needs the owner to be online.
+\end{itemize}
+
+\subsection{B. The attack}
+
+\code{attack1.cpp} opens one connection per request and loops \code{fetch_bundle}
+for the target until the error shows up:
+
+\begin{lstlisting}
+fetch #0 -> OPK id=1 consumed; remaining count=4
+...
+fetch #4 -> OPK id=5 consumed; remaining count=0
+fetch #5 -> DENIED: no one-time prekeys available for bob
+\end{lstlisting}
+
+Because the server denies the entire bundle once the OPKs are gone, an attacker
+who drains them while Bob is offline blocks every honest client from starting a
+new session with Bob, since X3DH cannot begin without a bundle. That is the
+``pogo'': each cheap fetch pops one prekey, and a short loop empties the stack.
+Mallory here is just an ordinary client with no special position, exactly as the
+brief describes.
+
+\subsection{C. Fix}
+
+Fix the two root causes, the consume-on-fetch model and the hard denial:
+
+\begin{lstlisting}[language=Python]
+def handle_fetch_bundle(req, conn):
+    rate_limit(conn.ip, key=req.user)      # throttle per requester and target
+    b = store[req.user]
+    opk = b.opks.pop_one()                 # may be None when empty
+    # serving WITHOUT an opk is valid X3DH (3 DH values instead of 4),
+    # so never refuse the bundle
+    return Bundle(ik_sig=b.ik_sig, ik_dh=b.ik_dh, spk=b.spk, spk_sig=b.spk_sig,
+                  opk    = opk.pub if opk else "",
+                  opk_id = opk.id  if opk else 0,
+                  count  = len(b.opks))
+
+# deeper fix: do not consume an OPK just to serve a bundle. Reserve it at fetch
+# and only consume it when a send actually uses that opk_id; expire reservations.
+\end{lstlisting}
+
+Serving an OPK-less bundle keeps sessions startable (X3DH allows the no-OPK
+case), so draining OPKs only weakens forward secrecy of the first message
+instead of being a hard outage. Rate limits and reservations stop the drain
+itself.
+
+% ============================================================
+\section{Attack 2: A malicious server (fake-key MITM)}
+% ============================================================
+
+\subsection{A. The trust model}
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{How Alice gets Bob's keys.} Only by \code{fetch_bundle} from
+    the server. It is trust-on-first-use with no pinning and no second channel.
+    \item \textbf{How identity keys are verified.} They are not. The client
+    never shows or compares a safety number (its whole menu is message, upload
+    prekey bundle, exit), and, as a concrete bug, it does not even check the
+    signed-prekey signature: the real client logs
+    \code{X3DH initiator: session with bob (... warn: SPK sig NOT verified)}.
+    So the one binding X3DH does give (SPK tied to IK) is skipped as well.
+    \item \textbf{Can key material be replaced without detection?} By a
+    malicious server, yes, it just returns different bytes in the
+    \code{fetch_bundle} reply. By a malicious client, no: the server
+    authenticates \code{publish} against the connection's registered user (we
+    tried to replace Bob's bundle as someone else and got
+    \code{"not your account"}). That correctly pins the attack to the server
+    position, which is what the brief assumes.
+    \item \textbf{Any independent check.} None. Alice and Bob have no way to
+    confirm each other's identity key.
+\end{itemize}
+
+\subsection{B. The attack and the evidence}
+
+A malicious server answers Alice's \code{fetch_bundle("bob")} with its own
+attacker bundle. Alice runs \code{x3dh_initiate} against it, sees nothing wrong
+(no signature check), and sends A1. The server holds the matching private keys,
+so it runs \code{x3dh_respond}, derives the same root key, and reads A1. It then
+plays a normal initiator towards the real Bob and re-encrypts the message: two
+separate sessions, one man in the middle.
+
+\code{attack2.cpp} is the live server (a drop-in target for Alice's
+\code{--server-addr}) plus a \code{selftest} that runs Alice, the malicious
+server and Bob in one process using the lab's exact X3DH and ratchet KDFs
+(libsodium: X25519, Ed25519, HKDF-SHA256, HMAC-SHA256, ChaCha20-Poly1305). The
+\code{selftest} output:
+
+\begin{lstlisting}
+[server] Alice fetches bob's bundle; server substitutes attacker keys.
+         real bob.ik_dh = ...HKZtj+s0ggB3 ; served ik_dh = ...fpJO9qCxLQHy
+[alice ] sends A1 to "bob": "transfer $99 to acc 42"
+[server] runs x3dh_respond with attacker keys and decrypts A1:
+         RECOVERED PLAINTEXT = "transfer $99 to acc 42"
+[bob   ] decrypts forwarded message: "transfer $99 to acc 42"  (ok)
+\end{lstlisting}
+
+This shows the three message classes the brief asks for: one the server only
+forwards (re-encrypted to Bob), one whose plaintext it recovers (Alice's A1),
+and one that fails authentication (any frame under the wrong key). We are not
+claiming success just because the server is ours; it follows from Alice
+accepting unauthenticated key material, which we showed the client does.
+
+\subsection{C. Fix}
+
+Two layers: put back the check the client dropped, and tie identity to something
+the server cannot forge.
+
+\begin{lstlisting}[language=Python]
+def x3dh_initiate(my_ik, bundle):
+    # 1. always verify the signed prekey against the identity key
+    if not ed25519_verify(bundle.ik_sig, bundle.spk, bundle.spk_sig):
+        abort("bad signed-prekey signature")
+    # 2. pin the identity key (TOFU) and warn on any change
+    if known(bundle.user):
+        if pinned_ik(bundle.user) != (bundle.ik_sig, bundle.ik_dh):
+            abort("identity key changed, possible MITM")
+    else:
+        pin(bundle.user, bundle.ik_sig, bundle.ik_dh)
+    ...
+
+def safety_number(ik_a, ik_b):
+    # Signal-style: both users compare this out of band (QR or read aloud)
+    return truncate(sha256(sorted([ik_a, ik_b])), 60)
+\end{lstlisting}
+
+The signature check stops a server that keeps Bob's real identity key but swaps
+the prekey, because it cannot forge Bob's Ed25519 signature. It does not stop a
+server that swaps the whole identity, so the safety number matters: Alice and
+Bob compare the number derived from the identity keys they each used, over an
+independent channel, and if the server substituted keys the two numbers differ.
+Pinning also flags an identity that changes mid-conversation.
+
+% ============================================================
+\section{Summary}
+% ============================================================
+
+The symmetric crypto is actually done well: the AEAD binds the header, state
+rolls back on a failed decrypt, and \code{publish} is authenticated. The
+failures are at the edges of message processing and trust. The client does work
+on an unauthenticated header counter with no bound (Attack 0), it treats an
+unauthenticated, consumable \code{fetch_bundle} as a hard requirement for
+setting up a session (Attack 1), and it does no key verification at all
+(Attack 2). The fixes are, in order: bound and authenticate before allocating;
+make OPKs a soft resource and rate-limit fetches; and check the signed prekey
+plus add out-of-band identity verification.
+
+% ============================================================
+\section{Appendix: use of generative AI}
+% ============================================================
+
+We used an AI assistant (Claude) to help drive the lab, write the PoC code, and
+take the measurements. We did not take any output on trust: everything marked
+``observed'' was reproduced on the running containers before it went in.
+
+\begin{itemize}[leftmargin=*]
+    \item \textit{``Complete A3: analyse the lab, write the three attacks,
+    measure the impact, write the report.''} We checked each claim against the
+    server logs, client logs, \code{docker stats}, and the persisted state.
+    \item \textit{``Does changing the message counter affect the receiver, and
+    is the header authenticated?''} We read \code{ratchet_decrypt}, then injected
+    frames with \code{n} from 1001 to 8000000 and confirmed from the logs and
+    \code{docker stats} that the work happens before authentication and that
+    \code{MAX_SKIP} is not enforced.
+    \item \textit{``Show the OPK drain and what happens at exhaustion.''} We ran
+    the fetch loop and watched \code{count} reach 0 and the
+    \code{no one-time prekeys available} denial in both logs.
+    \item \textit{``Write the X3DH and ratchet crypto for the MITM in C++.''} We
+    validated it against \code{protocol.md} with \code{attack2 selftest}: two
+    independent parties interoperate, and the substituted-key server recovers the
+    exact plaintext.
+    \item \textit{``Can a malicious client swap keys with publish?''} We tried
+    it and got \code{"not your account"}, so we scoped the attack to the server.
+\end{itemize}
+
+All the numbers are from our own runs on the lab host. We read and compiled the
+code before putting it in. The hand-drawn state diagram is ours; Figure~1 is a
+typeset copy of the same trace.
+
+\end{document}
