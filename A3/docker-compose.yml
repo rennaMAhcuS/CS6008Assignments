@@ -1,4 +1,4 @@
-# AS3 lab — student compose. Pulls the prebuilt multi-arch image (amd64/arm64)
+# AS3 lab - student compose. Pulls the prebuilt multi-arch image (amd64/arm64)
 # from Docker Hub; no local build needed.
 #
 #   docker compose pull

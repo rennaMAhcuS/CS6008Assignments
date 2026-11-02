@@ -3,14 +3,7 @@
 \usepackage[margin=1in]{geometry}
 \usepackage{mathpazo}
 \usepackage{fontspec}
-\setmonofont{JetBrainsMonoNerdFontMono-}[
-    Path=/home/awez/.local/share/fonts/,
-    Extension=.ttf,
-    UprightFont=*Regular,
-    ItalicFont=*Italic,
-    BoldFont=*Bold,
-    BoldItalicFont=*BoldItalic,
-    Scale=0.82]
+\setmonofont{JetBrainsMono Nerd Font Mono}[Scale=0.82]
 \usepackage{graphicx}
 \usepackage{float}
 \usepackage{caption}
@@ -93,8 +86,8 @@ containers:
 We then wrote three proof-of-concept attacks in C/C++ and ran them against the
 lab. Everything we call ``observed'' below was reproduced on the live system.
 Before each attack we did a \code{docker compose down -v}, which clears the
-server's in-memory state and wipes the client volume, as the brief asks. Build
-and run notes for all three are in \code{attacks/README.md}.
+server's in-memory state and wipes the client volume, as the brief asks. The
+build and run commands are collected in the next section.
 
 Here is the short version of what we found:
 
@@ -112,11 +105,47 @@ Here is the short version of what we found:
 \end{itemize}
 
 % ============================================================
+\section{Building and running the attacks}
+% ============================================================
+
+All three attacks are plain C/C++. They need a C++17 compiler; \code{attack2}
+additionally needs \code{libsodium} (\code{sudo apt install libsodium-dev}).
+
+\begin{lstlisting}
+g++ -O2 -std=c++17 -o attack0 attack0.cpp
+g++ -O2 -std=c++17 -o attack1 attack1.cpp
+g++ -O2 -std=c++17 -o attack2 attack2.cpp $(pkg-config --cflags --libs libsodium)
+\end{lstlisting}
+
+Bring up the lab (server on host port 9000) and publish Bob's bundle first; a
+full reset is \code{docker compose down -v}:
+
+\begin{lstlisting}
+docker compose up -d as3_server
+docker compose run --rm bob          # registers + publishes Bob's bundle
+docker compose down -v               # reset: server memory + client volume
+\end{lstlisting}
+
+\begin{lstlisting}
+# Attack 0: on-path relay Bob connects through (listen 9100 -> real server 9000)
+./attack0 9100 127.0.0.1 9000 1000 40
+docker compose run --rm bob /client --server-addr host.docker.internal --port 9100
+
+# Attack 1: drain Bob's one-time prekeys
+./attack1 127.0.0.1 9000 bob 50
+
+# Attack 2: self-contained proof, or the live malicious server
+./attack2 selftest
+./attack2 server 9300 127.0.0.1 9000
+docker compose run --rm alice /client --server-addr <this-host> --port 9300
+\end{lstlisting}
+
+% ============================================================
 \section{Part 1: The Double Ratchet state transitions}
 % ============================================================
 
-Our hand-drawn diagram is submitted as \code{state_diagram}. Figure~\ref{fig:sd}
-is the same trace typeset, so the discussion here has something to point at. We
+Our hand-drawn diagram is submitted as \code{state_diagram} and reproduced in
+Figure~\ref{fig:sd}, so the discussion here has something to point at. We
 follow the required sequence: A1, A2 from Alice, then B1, B2 from Bob, then A3
 from Alice, then B3 from Bob. Alice initiates, so after X3DH her root key is
 \code{RK0 = SK} and Bob's signed prekey \code{SPK_B} is his first ratchet key.
@@ -152,9 +181,9 @@ pn=0)} for A1 and A2 (same \code{dh}, so a symmetric step).
 
 \begin{figure}[H]
     \centering
-    \includegraphics[width=\linewidth,height=0.82\textheight,keepaspectratio]{state_diagram.png}
-    \caption{State transitions for the required sequence. This is a typeset copy
-    of the hand-drawn submission.}
+    \includegraphics[width=\linewidth,height=0.82\textheight,keepaspectratio]{state_diagram.jpeg}
+    \caption{State transitions for the required sequence. This is the hand-drawn
+    diagram submitted as \texttt{state\_diagram}.}
     \label{fig:sd}
 \end{figure}
 
@@ -478,7 +507,7 @@ take the measurements. We did not take any output on trust: everything marked
 \end{itemize}
 
 All the numbers are from our own runs on the lab host. We read and compiled the
-code before putting it in. The hand-drawn state diagram is ours; Figure~1 is a
-typeset copy of the same trace.
+code before putting it in. The hand-drawn state diagram is ours, and is what
+Figure~1 reproduces.
 
 \end{document}

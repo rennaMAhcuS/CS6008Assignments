@@ -1,4 +1,4 @@
-# AS3 Messaging Protocol — Specification
+# AS3 Messaging Protocol - Specification
 
 This document describes the messaging protocol used by the lab server and
 clients. Use it together with the packet captures and the client/server logs
@@ -7,18 +7,18 @@ while you investigate the implementation.
 The protocol is a X3DH key agreement followed by a Double Ratchet session, in
 the style of the Signal specifications:
 
-- The Double Ratchet Algorithm — <https://signal.org/docs/specifications/doubleratchet/>
-- The X3DH Key Agreement Protocol — <https://signal.org/docs/specifications/x3dh/>
+- The Double Ratchet Algorithm - <https://signal.org/docs/specifications/doubleratchet/>
+- The X3DH Key Agreement Protocol - <https://signal.org/docs/specifications/x3dh/>
 
 ---
 
 ## 1. Cryptographic primitives
 
-| Role | Primitive |
-|------|-----------|
-| Diffie-Hellman | X25519 (Curve25519) |
-| Signed-prekey signature | Ed25519 |
-| Key derivation | HKDF-SHA256 (RFC 5869) |
+| Role                     | Primitive                              |
+| ------------------------ | -------------------------------------- |
+| Diffie-Hellman           | X25519 (Curve25519)                    |
+| Signed-prekey signature  | Ed25519                                |
+| Key derivation           | HKDF-SHA256 (RFC 5869)                 |
 | Authenticated encryption | ChaCha20-Poly1305 (IETF, 96-bit nonce) |
 
 Each party owns:
@@ -68,57 +68,58 @@ fields are present only when relevant.
 
 ### 2.3 Types
 
-**Bundle** — a user's published key material (returned by `fetch_bundle`):
+**Bundle** - a user's published key material (returned by `fetch_bundle`):
 
 ```jsonc
 {
-  "user":    "bob",
-  "ik_sig":  "<b64 Ed25519 identity verify key>",
-  "ik_dh":   "<b64 X25519 identity DH key>",
-  "spk":     "<b64 X25519 signed prekey>",
+  "user": "bob",
+  "ik_sig": "<b64 Ed25519 identity verify key>",
+  "ik_dh": "<b64 X25519 identity DH key>",
+  "spk": "<b64 X25519 signed prekey>",
   "spk_sig": "<b64 Ed25519 signature over `spk`>",
-  "opk":     "<b64 X25519 one-time prekey>",   // "" if none available
-  "opk_id":  7                                  // 0 if none
+  "opk": "<b64 X25519 one-time prekey>", // "" if none available
+  "opk_id": 7, // 0 if none
 }
 ```
 
-**OPKEntry** — one one-time prekey being published:
+**OPKEntry** - one one-time prekey being published:
 
 ```jsonc
 { "id": 7, "pub": "<b64 X25519 public key>" }
 ```
 
-**Frame** — one end-to-end encrypted message. The server relays it without
+**Frame** - one end-to-end encrypted message. The server relays it without
 reading the plaintext:
 
 ```jsonc
 {
   "from": "alice",
-  "to":   "bob",
+  "to": "bob",
   "header": {
     "dh": "<b64 sender ratchet public key>",
-    "pn": 0,                 // length of sender's previous sending chain
-    "n":  1,                 // message number in sender's current chain
-    "init": {                // PRESENT ONLY ON THE FIRST MESSAGE of a session
-      "ik_sig": "<b64>",     // initiator identity verify key
-      "ik_dh":  "<b64>",     // initiator identity DH key
-      "ek":     "<b64>",     // initiator ephemeral key (X25519)
-      "opk_id": 7            // which of the receiver's OPKs was used (0 = none)
-    }
+    "pn": 0, // length of sender's previous sending chain
+    "n": 1, // message number in sender's current chain
+    "init": {
+      // PRESENT ONLY ON THE FIRST MESSAGE of a session
+      "ik_sig": "<b64>", // initiator identity verify key
+      "ik_dh": "<b64>", // initiator identity DH key
+      "ek": "<b64>", // initiator ephemeral key (X25519)
+      "opk_id": 7, // which of the receiver's OPKs was used (0 = none)
+    },
   },
-  "ct": "<b64 ChaCha20-Poly1305 ciphertext>"
+  "ct": "<b64 ChaCha20-Poly1305 ciphertext>",
 }
 ```
 
 ### 2.4 Operations
 
-| Request | Response | Meaning |
-|---------|----------|---------|
-| `{"type":"register","user":"bob"}` | `{"type":"ok"}` | claim a username on this connection |
-| `{"type":"publish","user":"bob","bundle":{…},"opks":[…]}` | `{"type":"ok","count":N}` | publish/replace identity + signed prekey, append one-time prekeys |
-| `{"type":"fetch_bundle","user":"bob"}` | `{"type":"bundle","bundle":{…},"count":N}` | obtain a peer's bundle to start a session |
-| `{"type":"send","frame":{…}}` | `{"type":"ok"}` | hand an encrypted frame to the server for delivery |
-| `{"type":"poll","user":"bob"}` | `{"type":"frames","frames":[…]}` | collect queued frames addressed to you |
+| Request                                                       | Response                                     | Meaning                                                           |
+| ------------------------------------------------------------- | -------------------------------------------- | ----------------------------------------------------------------- |
+| `{"type":"register","user":"bob"}`                            | `{"type":"ok"}`                              | claim a username on this connection                               |
+| `{"type":"publish","user":"bob","bundle":{...},"opks":[...]}` | `{"type":"ok","count":N}`                    | publish/replace identity + signed prekey, append one-time prekeys |
+| `{"type":"fetch_bundle","user":"bob"}`                        | `{"type":"bundle","bundle":{...},"count":N}` | obtain a peer's bundle to start a session                         |
+| `{"type":"send","frame":{...}}`                               | `{"type":"ok"}`                              | hand an encrypted frame to the server for delivery                |
+| `{"type":"poll","user":"bob"}`                                | `{"type":"frames","frames":[...]}`           | collect queued frames addressed to you                            |
 
 Delivery is pull-based: `send` queues a frame in the recipient's mailbox, and
 the recipient retrieves it with `poll`.
@@ -283,7 +284,7 @@ def dh_ratchet(st, header):
 
 ### One-time prekey (OPK) lifecycle
 
-Each `fetch_bundle` hands out — and consumes — one of the target's one-time
+Each `fetch_bundle` hands out - and consumes - one of the target's one-time
 prekeys; the `count` field reports how many remain. Once the inventory is empty
 the server refuses `fetch_bundle`, so **no new session can be started** with that
 user until they publish more prekeys (they replenish by publishing again). An
@@ -314,5 +315,5 @@ recv <- bob  (dh=...5d13e308, n=0, pn=0)     # new dh   => peer did a DH ratchet
 sent -> bob  (dh=...ca95226b, n=0, pn=2)     # new dh   => we did a DH ratchet
 ```
 
-Use these together with the captures to trace how keys evolve — and to judge
+Use these together with the captures to trace how keys evolve - and to judge
 whether the implementation actually follows this specification.
